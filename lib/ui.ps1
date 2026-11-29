@@ -323,7 +323,7 @@ function Wait-ProcessWithSpinner {
 #   ● -ChildDrawsProgress: 자식이 콘솔에 직접 진행률 막대를 그리는 경우(wsl.exe --install/--update/--import).
 #     wsl.exe 는 stderr 가 "진짜 콘솔"일 때만 막대를 그리고(파일·파이프면 아무것도 안 그림 — WSL 소스
 #     ConsoleProgressBar.cpp 확인), 지금 커서 위치에 쓴 뒤 커서를 되돌립니다. 그래서 스피너 줄 아래 한 줄을
-#     비워 자식에게 주고, 스피너는 커서를 움직이지 않고 그 위 줄에만 다시 씁니다($Host.UI.RawUI.SetBufferContents).
+#     비워 자식에게 주고, 스피너는 그 위 줄에만 다시 씁니다(Write-Dt2ConsoleRow — 커서 저장·복원 VT 문자열 한 번 쓰기).
 #     호출부는 자식의 stderr 를 리다이렉트하지 말고(콘솔 상속) stdout 만 파일로 받아야 합니다(줄이 밀리지 않게).
 #     콘솔 버퍼를 다룰 수 없는 호스트(ISE·출력 리다이렉트)에서는 막대와 겹치지 않도록 한 줄만 쓰고 조용히 기다립니다.
 function Wait-WithSpinner {
@@ -549,10 +549,11 @@ function Get-Dt2LastPercent {
     return $best
 }
 
-# 콘솔 버퍼에 직접 쓸 수 있는지(커서 위치 읽기·SetBufferContents) — ISE·출력 리다이렉트면 $false
+# 스피너 줄을 위 줄에 다시 쓸 수 있는지(커서 위치 읽기 + VT 제어 문자 처리) — ISE·출력 리다이렉트·VT 미지원이면 $false
 function Test-Dt2ConsoleBuffer {
     try {
         if ([Console]::IsOutputRedirected) { return $false }
+        if (-not $Host.UI.SupportsVirtualTerminal) { return $false }
         $null = $Host.UI.RawUI.CursorPosition
         $null = $Host.UI.RawUI.BufferSize
         return $true
@@ -561,21 +562,23 @@ function Test-Dt2ConsoleBuffer {
     }
 }
 
-# 콘솔의 <Row> 줄을 커서를 움직이지 않고 통째로 다시 씀(남는 칸은 공백으로 지움)
+# 콘솔의 <Row> 줄(지금 커서보다 위)을 다시 쓰고 커서는 제자리로 — 남는 칸은 지움
 #   -ChildDrawsProgress 에서 자식(wsl.exe)이 커서 위치에 막대를 그리는 동안 스피너 줄만 갱신할 때 씀
-#   (커서를 옮겼다 되돌리면 그 사이 자식이 엉뚱한 줄에 막대를 그릴 수 있음)
+#   ● VT 문자열 하나(커서 저장 ESC 7 → n 줄 위로 → 줄 맨 앞 → 글자 → 줄 끝까지 지움 → 커서 복원 ESC 8)를 한 번에 씁니다.
+#     콘솔은 쓰기 한 번을 통째로 처리하므로, 그 사이 자식이 엉뚱한 줄에 막대를 그리지 않습니다.
+#   ● 예전에는 SetBufferContents 로 칸(셀)마다 직접 써서, 한글 같은 2칸 글자의 앞·뒤 칸 처리가 호스트·터미널에 따라
+#     어긋나면 글자가 겹쳐 보였습니다(WSL 설치 중 보고됨). 일반 글자 출력이라 폭은 터미널이 스스로 맞춥니다.
 function Write-Dt2ConsoleRow {
     param([int]$Row, [string]$Text, [string]$Color = 'Gray')
     try {
-        $raw = $Host.UI.RawUI
-        $width = [int]$raw.BufferSize.Width - 1
-        if ($Row -lt 0 -or $width -le 0) { return }
-        $pad = $width - (Get-Dt2DisplayWidth $Text)
-        if ($pad -gt 0) { $Text += (" " * $pad) }
-        $bg = $raw.BackgroundColor
-        if ([int]$bg -lt 0) { $bg = [ConsoleColor]::Black }
-        $cells = $raw.NewBufferCellArray([string[]]@($Text), [ConsoleColor]$Color, $bg)
-        $raw.SetBufferContents((New-Object System.Management.Automation.Host.Coordinates 0, $Row), $cells)
+        $up = [int]$Host.UI.RawUI.CursorPosition.Y - $Row
+        if ($Row -lt 0 -or $up -lt 0) { return }
+        $e = [char]27
+        # Write-Host -ForegroundColor 의 Cyan·Green 등은 밝은 색이라 같은 밝은 색 코드(9x)로 맞춤
+        $sgr = switch ($Color) { 'Cyan' { '96' } 'Green' { '92' } 'Red' { '91' } 'Yellow' { '93' } default { '0' } }
+        $move = if ($up -gt 0) { "$e[${up}A" } else { "" }
+        # $Host.UI.Write: 유니코드 그대로 씀([Console]::Write 는 PS 5.1 에서 CP949 로 바꿔 점자 스피너가 '?' 로 깨짐 — 실측)
+        $Host.UI.Write("${e}7$move`r$e[${sgr}m$Text$e[0m$e[K${e}8")
     } catch {}
 }
 
