@@ -117,7 +117,8 @@ _need_commands() {
     [ "${#_missing[@]}" -eq 0 ] && return 0
     command -v apt-get >/dev/null 2>&1 || _die "${_missing[*]} 이(가) 필요합니다. 먼저 설치하세요."
     print_info "필요한 명령을 설치합니다: ${_missing[*]}"
-    _sudo apt-get update -qq && _sudo apt-get install -y -qq "${_missing[@]}" >/dev/null \
+    # 출력은 숨기지 않습니다(-q: 진행 막대만 빼고 받기·설치 줄은 보임) — 느린 회선에서 멈춘 것처럼 보이지 않게
+    _sudo apt-get update -q && _sudo apt-get install -y -q "${_missing[@]}" \
         || _die "${_missing[*]} 설치에 실패했습니다."
 }
 _sudo() {
@@ -297,7 +298,9 @@ for r in json.load(sys.stdin):
     read -r _url _digest <<<"$_info"
     [ -n "${_url:-}" ] || _die "Bitwarden CLI 릴리스를 찾지 못했습니다."
     [ -n "${_digest:-}" ] || _die "Bitwarden CLI 의 SHA-256 을 확인할 수 없어 설치하지 않습니다: $_url"
-    curl -fsSL --max-time 300 "$_url" -o "$WORK/bw.zip" || _die "Bitwarden CLI 를 받지 못했습니다: $_url"
+    # --progress-bar: 수십 MB 라 느린 회선에서 멈춘 것처럼 보이지 않게 받는 진행률(#### 45%)을 보여 줌(-S 는 오류만 표시)
+    print_info "Bitwarden CLI 를 받습니다..."
+    curl -fSL --progress-bar --max-time 300 "$_url" -o "$WORK/bw.zip" || _die "Bitwarden CLI 를 받지 못했습니다: $_url"
     _got=$(sha256sum "$WORK/bw.zip" | cut -d' ' -f1)
     [ "$_got" = "$_digest" ] || _die "Bitwarden CLI 파일의 SHA-256 이 맞지 않습니다 (받은 값 $_got, 기대 값 $_digest)."
     mkdir -p "$WORK/bin"
@@ -389,7 +392,8 @@ _sync_repo() {
     fi
     _sudo install -d -o "$(id -un)" -g "$(id -gn)" "$DT2_DIR" || _die "$DT2_DIR 을 만들지 못했습니다."
     print_info "_devtools2 저장소를 받습니다..."
-    _git clone --quiet --recurse-submodules "$DT2_REPO_URL" "$DT2_DIR" \
+    # --quiet 를 쓰지 않음: 터미널이면 git 이 받는 진행률(Receiving objects: 45%)을 보여 줌(터미널이 아니면 git 이 스스로 생략)
+    _git clone --recurse-submodules "$DT2_REPO_URL" "$DT2_DIR" \
         || _die "_devtools2 저장소를 받지 못했습니다. GitHub 계정에 저장소 읽기 권한이 있는지 확인하세요."
     print_done "$DT2_DIR 에 받았습니다: $(git -C "$DT2_DIR" rev-parse --short HEAD)"
 }
@@ -441,7 +445,8 @@ main() {
         # ls-remote 전에 git 이 필요하므로, 라이브러리를 받기 전에는 apt 로만 설치 (질문 함수 없이)
         command -v apt-get >/dev/null 2>&1 || _die "git 이 필요합니다. 먼저 설치하세요."
         echo "[정보] git 을 설치합니다..."
-        _sudo apt-get update -qq && _sudo apt-get install -y -qq git >/dev/null || _die "git 설치에 실패했습니다."
+        # 출력은 숨기지 않음(-q: 진행 막대만 빼고 받기·설치 줄은 보임) — 멈춘 것처럼 보이지 않게
+        _sudo apt-get update -q && _sudo apt-get install -y -q git || _die "git 설치에 실패했습니다."
     }
     _load_libs
     if [ "$AI_ONLY" = 1 ]; then

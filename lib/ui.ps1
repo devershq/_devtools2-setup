@@ -292,10 +292,12 @@ function Prompt-Password {
 
 # 프로세스 종료 시까지 스피너를 표시해 대기 (타임아웃 없음 — 프로세스가 끝날 때까지 무조건 대기)
 # 프로젝트 표준 유니코드 점자 회전 기호(Braille spinner) 사용
+#   ● 기다리는 모양은 Wait-WithSpinner 와 같습니다(걸린 시간·받은 양, -ProgressFile 을 주면 진행 막대).
 function Wait-ProcessWithSpinner {
     param(
         [System.Diagnostics.Process]$Process,
-        [string]$Message
+        [string]$Message,
+        [string[]]$ProgressFile
     )
     # Start-Process 가 실패하면(실행 파일 없음 등) $null 이 넘어오는데, 그대로 두면 $null.HasExited 가
     # 항상 비어 있어 아래 루프가 영원히 돕니다(실측) → 바로 돌아갑니다. 호출부는 ExitCode 로 실패를 판정합니다.
@@ -303,15 +305,9 @@ function Wait-ProcessWithSpinner {
         Write-Host "`r  [실패] $Message - 프로세스를 시작하지 못했습니다.        " -ForegroundColor Yellow
         return
     }
-    $spinner = $global:DT2_SPINNER_FRAMES
-    $spinIdx = 0
-    while (-not $Process.HasExited) {
-        $char = $spinner[$spinIdx]
-        Write-Host -NoNewline "`r  [$char] $Message...       " -ForegroundColor Cyan
-        $spinIdx = ($spinIdx + 1) % $spinner.Count
-        Start-Sleep -Milliseconds 150
-    }
-    Write-Host "`r  [완료] $Message 완료!        " -ForegroundColor Green
+    # 조건 블록은 Wait-WithSpinner 안에서 실행되므로 이 함수의 $Process 를 묶어 둡니다(GetNewClosure — 이름이 겹쳐도 안전하게)
+    $cond = { $Process.HasExited }.GetNewClosure()
+    $null = Wait-WithSpinner -Message $Message -Condition $cond -MaxTimeoutSeconds ([int]::MaxValue) -ProgressFile $ProgressFile
 }
 
 # 조건(scriptblock)이 참이 될 때까지 스피너를 표시해 대기 (타임아웃 지원, 초과 시 $false 반환)
@@ -342,6 +338,9 @@ function Wait-WithSpinner {
     $spinIdx = 0
     $startTime = Get-Date
     $_wsPct = $null
+    # 받은 양(256KB 이상일 때만 — 다운로드가 없는 단계에 숫자가 붙지 않게, 리눅스 스피너와 같은 기준)
+    $_wsNetBase = Get-Dt2NetReceivedBytes
+    $_wsNet = ""
     # -ChildDrawsProgress: 스피너를 그릴 줄 번호($_wsRow). 콘솔 버퍼를 못 쓰면 $null → 한 줄만 쓰고 기다림
     $_wsRow = $null
     $_wsQuiet = $false
@@ -386,9 +385,13 @@ function Wait-WithSpinner {
             $_wsP = Get-Dt2LastPercent -Path $ProgressFile
             if ($null -ne $_wsP) { $_wsPct = $_wsP }
         }
+        if ($null -ne $_wsNetBase -and ($spinIdx % 4 -eq 0)) {
+            $_wsNow = Get-Dt2NetReceivedBytes
+            if ($null -ne $_wsNow -and ($_wsNow - $_wsNetBase) -ge 256KB) { $_wsNet = "받음 " + (Format-Dt2Bytes ($_wsNow - $_wsNetBase)) }
+        }
 
         $char = $spinner[$spinIdx % $spinner.Count]
-        $_wsLine = Format-Dt2SpinnerLine -Char $char -Message $Message -TimeText $_wsTime -Percent $_wsPct
+        $_wsLine = Format-Dt2SpinnerLine -Char $char -Message $Message -TimeText $_wsTime -Percent $_wsPct -NetText $_wsNet
         if ($null -ne $_wsRow) {
             # 자식이 무언가 출력해 커서가 예약한 줄(row+1)을 벗어나면, 지금 자리에 스피너 줄을 새로 잡음
             $_wsCurY = $null
@@ -459,19 +462,57 @@ function Format-Dt2ProgressBar {
 # 스피너 한 줄: "  [⠋] 메시지... [====  45.0%  ] (12초)" — 창 폭을 넘지 않게 막대 폭을 줄이거나 뺌
 #   (줄이 접히면 `r 로 되돌아갈 자리가 어긋나 줄이 계속 쌓임 — 리눅스 _common.sh _dt2_fit 과 같은 이유)
 function Format-Dt2SpinnerLine {
-    param([string]$Char, [string]$Message, [string]$TimeText = "", $Percent = $null)
+    param([string]$Char, [string]$Message, [string]$TimeText = "", $Percent = $null, [string]$NetText = "")
     $head = "  [$Char] $Message..."
     $room = (Get-Dt2ConsoleWidth) - 1 - 8 - (Get-Dt2DisplayWidth ($head + $TimeText))   # 8 = 뒤에 덧쓰는 공백 여유
+    if ($room -lt 0) { return $head }
+    $mid = ""
     if ($null -ne $Percent) {
         $barWidth = [math]::Min(40, $room - 3)            # " [" + "]"
-        if ($barWidth -ge 14) {
-            return "$head $(Format-Dt2ProgressBar -Percent $Percent -Width $barWidth)$TimeText"
-        }
         $pctText = (" {0:N1}%" -f [double]$Percent)
-        if ($room -ge $pctText.Length) { return "$head$pctText$TimeText" }
+        if ($barWidth -ge 14) {
+            $mid = " $(Format-Dt2ProgressBar -Percent $Percent -Width $barWidth)"
+        } elseif ($room -ge $pctText.Length) {
+            $mid = $pctText
+        }
+        $room -= (Get-Dt2DisplayWidth $mid)
     }
-    if ($room -ge 0) { return "$head$TimeText" }
-    return $head
+    # 받은 양은 막대·시간 다음 순서 — 남은 칸에 들어갈 때만 붙임(줄이 접히지 않게)
+    $net = ""
+    if ($NetText -and $room -ge (Get-Dt2DisplayWidth (", " + $NetText))) { $net = ", $NetText" }
+    if ($TimeText -and $net) {
+        # " (12초)" 안에 넣어 " (12초, 받음 30.1MB)" 로 — 구분자는 ASCII(· 는 한국어 콘솔에서 2칸이라 폭 계산이 어긋남)
+        $timeOpen = $TimeText.TrimEnd([char]41)   # 41 = ')' — 문자열 안 하위 식에 ')' 를 쓰면 PS 파서가 닫는 괄호로 봄
+        return ($head + $mid + $timeOpen + $net + ")")
+    }
+    if ($net) { return "$head$mid ($NetText)" }
+    return "$head$mid$TimeText"
+}
+
+# 이 PC 가 지금까지 받은 바이트 합(켜진 네트워크 어댑터, 루프백·Hyper-V 가상 어댑터 제외 — WSL 트래픽이 두 번 세지지 않게)
+#   리눅스 _common.sh 의 dt2_net_meter(/proc/net/dev)와 같은 방식 — 다운로드를 직접 하지 않는 명령(winget·wsl.exe)의 받은 양을 보여 줄 때 씀.
+#   알 수 없으면 $null
+function Get-Dt2NetReceivedBytes {
+    try {
+        $sum = [int64]0
+        foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -ne 'Up') { continue }
+            if ($n.NetworkInterfaceType -eq 'Loopback') { continue }
+            if ($n.Name -match 'vEthernet' -or $n.Description -match 'Hyper-V') { continue }
+            $sum += $n.GetIPStatistics().BytesReceived
+        }
+        return $sum
+    } catch {
+        return $null
+    }
+}
+
+# 바이트 → "512KB" · "42.1MB" · "1.2GB" (리눅스 _dt2_hbytes 와 같은 모양)
+function Format-Dt2Bytes {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ("{0:N1}GB" -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ("{0:N1}MB" -f ($Bytes / 1MB)) }
+    return ("{0}KB" -f [int]($Bytes / 1KB))
 }
 
 # 파일(들)의 끝부분에서 마지막 "45.0%" 숫자를 찾음(없으면 $null)
