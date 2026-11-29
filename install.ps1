@@ -636,6 +636,7 @@ if ($isUpdateRequired) {
 #   ● 단, 업데이트 중 실행 중인 모든 WSL 배포판이 종료됩니다(작업 중인 Neovim/빌드/터미널 세션 끊김).
 #     실행 중인 배포판이 있거나 확인할 수 없으면 경고 후 동의를 받습니다. 없으면 바로 진행합니다.
 #     (마지막 프로세스 종료 후 잠시 남아 있는 유휴 VM 도 실행 중으로 보일 수 있습니다)
+#   ● 이 PC 의 다른 Windows 계정 WSL 이 켜져 있어도(vmmemWSL) 경고 후 묻고, 그때 기본값은 N 입니다(남의 작업을 끊지 않게).
 if ($isWslEngineInstalled -and -not $isUpdateRequired) {
     $latestWslVersion = $null
     try {
@@ -682,17 +683,27 @@ if ($isWslEngineInstalled -and -not $isUpdateRequired) {
         }
         Remove-Item "$env:TEMP\wsl_running_check.txt", "$env:TEMP\wsl_running_error.txt" -Force -ErrorAction SilentlyContinue
 
+        # 이 PC 의 다른 Windows 계정 WSL 가상 머신 수 — wsl --list --running 은 내 배포판만 보여 주므로 따로 셉니다.
+        #   vmmemWSL 은 가상 머신(계정)마다 하나이고 관리자 없이 다른 계정 것도 보입니다. 내 배포판이 실행 중이면 내 것 하나를 뺍니다.
+        #   wsl --update 는 PC 전체에 하나인 WSL 서비스를 교체하므로 다른 계정 WSL 도 끊길 수 있어, 있으면 기본값 N 으로 묻습니다.
+        $otherWslVmCount = @(Get-Process -Name vmmemWSL -ErrorAction SilentlyContinue).Count
+        if ($runningDistros.Count -gt 0) { $otherWslVmCount-- }
+
         $doWslUpdate = $true
-        if ($runningDistros.Count -gt 0 -or -not $runningCheckOk) {
+        if ($runningDistros.Count -gt 0 -or -not $runningCheckOk -or $otherWslVmCount -gt 0) {
             Write-Warn "WSL 업데이트 중 실행 중인 모든 WSL 배포판이 종료됩니다. (작업 중인 Neovim, 빌드, 터미널 세션 등이 끊깁니다)"
             if ($runningDistros.Count -gt 0) {
                 Write-Info "  실행 중인 배포판: $($runningDistros -join ', ')"
-            } else {
+            } elseif (-not $runningCheckOk) {
                 Write-Info "  실행 중인 배포판을 확인하지 못했습니다."
+            }
+            if ($otherWslVmCount -gt 0) {
+                Write-Warn "  이 PC 의 다른 Windows 계정 WSL 이 켜져 있습니다 — 업데이트하면 그 계정의 작업도 끊길 수 있습니다."
+                Write-Info "  그 계정이 WSL 을 끈 뒤 다시 실행하거나, 지금은 업데이트하지 않고(N) 설치를 계속할 수 있습니다."
             }
             Write-Info "  배포판 데이터와 계정은 그대로 유지됩니다. 작업 중인 내용이 있으면 먼저 저장해 주세요."
             Write-Info "  WSL 셸 안에서 이 스크립트를 실행했다면 스크립트도 함께 중단될 수 있습니다 — 그 경우 Windows PowerShell 에서 다시 실행해 주세요."
-            $doWslUpdate = Prompt-Confirm "👉 지금 WSL 을 $latestWslVersion 버전으로 업데이트하시겠습니까?" "Y"
+            $doWslUpdate = Prompt-Confirm "👉 지금 WSL 을 $latestWslVersion 버전으로 업데이트하시겠습니까?" $(if ($otherWslVmCount -gt 0) { "N" } else { "Y" })
         }
 
         if ($doWslUpdate) {

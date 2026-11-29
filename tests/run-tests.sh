@@ -303,6 +303,11 @@ check "*.sh 가 git 에 실행 비트(100755)로 기록됨" '[ -z "$nonexec" ]' 
 check "DT2_SETUP_CLONE_ONLY=1 이면 설치 스크립트를 실행하지 않고 끝냄 (Windows 용)" \
     'grep -q "DT2_SETUP_CLONE_ONLY:-0}\" = 1 ]; then" "$ROOT/install.sh" && awk "/DT2_SETUP_CLONE_ONLY:-0/{f=1} f&&/return 0/{print \"OK\"; exit} f&&/exec bash/{exit}" "$ROOT/install.sh" | grep -q OK'
 
+# wsl --list --running 은 내 배포판만 보여 주므로, 다른 Windows 계정 WSL(vmmemWSL)도 세어 묻고 그때 기본값은 N 이어야 합니다
+upd=$(awk '/^# 5-1\./{f=1} f&&/Invoke-WslUpdate\)/{exit} f' "$ROOT/install.ps1")
+check "wsl --update 전 다른 계정 WSL(vmmemWSL)이 켜져 있으면 경고하고 기본값 N 으로 물음" \
+    'grep -q "Get-Process -Name vmmemWSL" <<<"$upd" && grep -q "\$otherWslVmCount -gt 0) {$" <<<"$upd" && grep -q "if (\$otherWslVmCount -gt 0) { \"N\" }" <<<"$upd"'
+
 out=$(run "KEEP=n; _HAD_DT2_HOME=false; _make_work_dir; w=\$WORK; BW_GH_PAT=secret; _cleanup
 [ -d \"\$w\" ] && echo LEFT; echo \"PAT=\${BW_GH_PAT:-}\"")
 check "임시 폴더·PAT 변수 삭제" '! grep -q LEFT <<<"$out" && grep -qx "PAT=" <<<"$out"' "$out"
