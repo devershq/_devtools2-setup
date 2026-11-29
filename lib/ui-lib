@@ -303,3 +303,61 @@ dt2_sudo_auth() {
     fi
 }
 
+# ── 다운로드 게이지 프로그레스 바 (완료 시 자동 삭제) ─────────────────
+# 사용법: download_with_progress <URL> <출력파일경로> [설명라벨]
+# ● 시작 스크립트(install.sh)와 설치 단계(_common.sh 가 이 파일을 불러옴)가 함께 씁니다 — 막대 모양을 한 곳에서 맞춤.
+# 동작: [====================    27.8%                                   ] 형태로
+#       실시간 진행률을 표시하고, 다운로드가 완료되면 해당 줄을 깨끗하게 지웁니다.
+download_with_progress() {
+    local url="$1"
+    local dest="$2"
+    local label="${3:-파일}"
+
+    printf "   ${_C_CYAN}📥 %s 다운로드 중...${_C_RESET}\n" "$label"
+    if command -v curl >/dev/null 2>&1; then
+        # 일시적인 네트워크 오류·서버 5xx 는 몇 번 다시 시도하고, 연결이 안 되는 서버에서 오래 멈추지 않게 합니다.
+        curl -# -fSL --retry 3 --retry-delay 2 --connect-timeout 15 \
+            -H 'Cache-Control: no-cache, no-store, must-revalidate' \
+            -H 'Pragma: no-cache' \
+            "$url" -o "$dest" 2>&1 | \
+        awk -v RS='[\r\n]' '
+        # POSIX awk 문법만 사용합니다(3인자 match 는 gawk 전용 — mawk 만 있는 Debian/최소 Ubuntu 에서 문법 오류).
+        match($0, /[0-9]+(\.[0-9]+)?%/) {
+            pct = substr($0, RSTART, RLENGTH - 1) + 0
+            bar_len = 50
+            filled = int(bar_len * (pct / 100))
+            pct_str = sprintf(" %5.1f%% ", pct)
+            left_len = int((bar_len - length(pct_str)) / 2)
+            bar = ""
+            for (i = 1; i <= bar_len; i++) {
+                if (i >= left_len + 1 && i <= left_len + length(pct_str)) {
+                    bar = bar substr(pct_str, i - left_len, 1)
+                } else if (i <= filled) {
+                    bar = bar "="
+                } else {
+                    bar = bar " "
+                }
+            }
+            printf("\r[%s]", bar)
+            fflush()
+        }
+        END {
+            printf("\r\033[K\033[1A\r\033[K")
+            fflush()
+        }'
+        local _ec=${PIPESTATUS[0]}
+        return $_ec
+    elif command -v wget >/dev/null 2>&1; then
+        # show_spinner 의 종료 코드가 아니라 wget 의 종료 코드를 돌려줍니다(예전에는 실패해도 0).
+        wget -q --tries=3 --timeout=15 "$url" -O "$dest" &
+        local _wget_pid=$!
+        # 스피너(show_spinner)는 설치 단계의 _common.sh 에만 있어, 시작 스크립트(install.sh)에서는 없이 기다림
+        if command -v show_spinner >/dev/null 2>&1; then show_spinner "$_wget_pid"; fi
+        wait "$_wget_pid"
+        return $?
+    else
+        # 내려받을 도구가 없으면 실패를 돌려준다(예전에는 if 문의 종료 코드 0 으로 "성공" 처리됨)
+        echo "❌ curl·wget 이 모두 없어 내려받을 수 없습니다: $url" >&2
+        return 1
+    fi
+}

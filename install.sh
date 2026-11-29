@@ -274,7 +274,8 @@ _prepare_bw() {
         aarch64 | arm64) _suffix="-arm64" ;;
         *) _die "지원하지 않는 CPU 입니다: $(uname -m)" ;;
     esac
-    print_info "Bitwarden CLI 를 받습니다..."
+    # 여기서는 릴리스 목록에서 받을 파일만 찾음 — 받는 동안의 안내·막대는 아래 download_with_progress 가 찍음(같은 문구가 두 번 나오지 않게)
+    print_info "Bitwarden CLI 최신 버전을 확인합니다..."
     # GITHUB_TOKEN 이 있으면(CI 등) API 호출 한도를 넉넉하게 씀
     local _auth=()
     [ -n "${GITHUB_TOKEN:-}" ] && _auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
@@ -298,9 +299,8 @@ for r in json.load(sys.stdin):
     read -r _url _digest <<<"$_info"
     [ -n "${_url:-}" ] || _die "Bitwarden CLI 릴리스를 찾지 못했습니다."
     [ -n "${_digest:-}" ] || _die "Bitwarden CLI 의 SHA-256 을 확인할 수 없어 설치하지 않습니다: $_url"
-    # --progress-bar: 수십 MB 라 느린 회선에서 멈춘 것처럼 보이지 않게 받는 진행률(#### 45%)을 보여 줌(-S 는 오류만 표시)
-    print_info "Bitwarden CLI 를 받습니다..."
-    curl -fSL --progress-bar --max-time 300 "$_url" -o "$WORK/bw.zip" || _die "Bitwarden CLI 를 받지 못했습니다: $_url"
+    # 수십 MB 라 느린 회선에서 멈춘 것처럼 보이지 않게 진행 막대([=====  45.0%  ])를 보여 줌 — 설치 단계와 같은 함수(ui-lib)
+    download_with_progress "$_url" "$WORK/bw.zip" "Bitwarden CLI" || _die "Bitwarden CLI 를 받지 못했습니다: $_url"
     _got=$(sha256sum "$WORK/bw.zip" | cut -d' ' -f1)
     [ "$_got" = "$_digest" ] || _die "Bitwarden CLI 파일의 SHA-256 이 맞지 않습니다 (받은 값 $_got, 기대 값 $_digest)."
     mkdir -p "$WORK/bin"
