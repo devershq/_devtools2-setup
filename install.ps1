@@ -251,18 +251,33 @@ if (-not ($wslFeatEnabled -and $vmFeatEnabled) -and -not (Test-Path $_wslResumeF
     Write-Warn "WSL 실행에 필요한 Windows 선택적 기능이 비활성화되어 있습니다."
     Write-Info "선택적 기능(VirtualMachinePlatform 및 Microsoft-Windows-Subsystem-Linux)을 활성화합니다..."
 
-    # 기능 켜기 결과를 확인한다(-ErrorAction Stop → 실패하면 자식 PowerShell 종료 코드가 0 이 아님).
+    # 기능 켜기 결과를 확인한다(dism.exe 는 실패하면 종료 코드가 0·3010 이 아님).
+    #   Enable-WindowsOptionalFeature 대신 dism.exe 를 쓰는 이유: dism 은 출력에 "[====  45.0%  ]" 진행률을 써서,
+    #   출력을 파일로 받아 스피너 옆에 진행 막대로 보여 줄 수 있다(Wait-WithSpinner -ProgressFile). 하는 일은 같다.
     # ⚠️ PS 5.1 은 Handle 을 미리 열지 않으면 끝난 뒤 ExitCode 가 $null 이라 .Handle 을 바로 읽어 둔다.
     $featFailed = @()
+    $featOutPath = "$env:TEMP\dt2_feature_enable.txt"
     foreach ($featName in @('Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform')) {
         if (($featName -eq 'Microsoft-Windows-Subsystem-Linux' -and $wslFeatEnabled) -or ($featName -eq 'VirtualMachinePlatform' -and $vmFeatEnabled)) { continue }
-        $pFeat = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"`$ProgressPreference = 'SilentlyContinue'; Enable-WindowsOptionalFeature -Online -FeatureName $featName -NoRestart -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null`"" -PassThru -NoNewWindow
+        Remove-Item $featOutPath -Force -ErrorAction SilentlyContinue
+        $pFeat = Start-Process "$env:SystemRoot\System32\dism.exe" -ArgumentList "/Online /Enable-Feature /FeatureName:$featName /NoRestart" `
+            -PassThru -NoNewWindow -RedirectStandardOutput $featOutPath -ErrorAction SilentlyContinue
+        if ($null -eq $pFeat) { $featFailed += "$featName(dism.exe 를 실행하지 못함)"; continue }
         $null = $pFeat.Handle
-        Wait-WithSpinner -Message "$featName 기능 활성화" -Condition { $pFeat.HasExited }
+        Wait-WithSpinner -Message "$featName 기능 활성화" -Condition { $pFeat.HasExited } -ProgressFile $featOutPath -MaxTimeoutSeconds 1800 | Out-Null
         $pFeat.WaitForExit()
         # 3010 = 재시작 필요(성공)
-        if ($pFeat.ExitCode -ne 0 -and $pFeat.ExitCode -ne 3010) { $featFailed += "$featName(종료 코드 $($pFeat.ExitCode))" }
+        if ($pFeat.ExitCode -ne 0 -and $pFeat.ExitCode -ne 3010) {
+            $featFailed += "$featName(종료 코드 $($pFeat.ExitCode))"
+            # dism 오류 문구(OEM 코드 페이지)를 그대로 보여 준다 — 진행 막대 줄은 빼고 마지막 몇 줄만
+            try {
+                $featLog = @(Get-Content -LiteralPath $featOutPath -Encoding Oem -ErrorAction Stop |
+                    Where-Object { $_.Trim() -ne "" -and $_ -notmatch '^\s*\[[= ]' } | Select-Object -Last 4)
+                foreach ($l in $featLog) { Write-Host "    $l" -ForegroundColor DarkGray }
+            } catch {}
+        }
     }
+    Remove-Item $featOutPath -Force -ErrorAction SilentlyContinue
     if ($featFailed.Count -gt 0) {
         Write-Fail "Windows 기능을 켜지 못했습니다: $($featFailed -join ', ')"
         Write-Warn "'Windows 기능 켜기/끄기' 에서 'Linux용 Windows 하위 시스템'·'가상 머신 플랫폼' 을 직접 켠 뒤 재시작하고 다시 실행해 주세요."
@@ -272,7 +287,8 @@ if (-not ($wslFeatEnabled -and $vmFeatEnabled) -and -not (Test-Path $_wslResumeF
 
     # wsl --install 로 WSL 커널 및 기본 컴포넌트 설치 (배포판 없이)
     $pKernel = Start-Process wsl.exe -ArgumentList "--install --no-distribution" -PassThru -NoNewWindow -RedirectStandardOutput "$env:TEMP\wsl_kernel_install.txt" -ErrorAction SilentlyContinue
-    Wait-WithSpinner -Message "WSL 커널 컴포넌트 확인/설치" -Condition { $pKernel.HasExited }
+    # stderr 는 리다이렉트하지 않는다 — wsl.exe 는 stderr 가 콘솔일 때만 내려받기·설치 진행률 막대를 그린다(-ChildDrawsProgress)
+    Wait-WithSpinner -Message "WSL 커널 컴포넌트 확인/설치" -Condition { ($null -eq $pKernel) -or $pKernel.HasExited } -ChildDrawsProgress -MaxTimeoutSeconds 1800 | Out-Null
     Remove-Item "$env:TEMP\wsl_kernel_install.txt" -Force -ErrorAction SilentlyContinue
 
     Write-Host ""
@@ -365,7 +381,11 @@ function Show-BiosVirtualizationHelp {
 # 재부팅이 필요(3010)하면 안내 후 스크립트를 종료합니다.
 # 업데이트 실패는 설치 전체를 막지 않습니다 — 기존 WSL 버전 그대로 다음 단계를 계속합니다.
 function Invoke-WslUpdate {
-    $updateProc = Start-Process wsl.exe -ArgumentList "--update" -PassThru -NoNewWindow -ErrorAction SilentlyContinue
+    # stdout(안내·오류 문구)만 파일로 받고 stderr 는 콘솔 그대로 둔다 — wsl.exe 는 stderr 가 콘솔일 때만
+    # 내려받기·설치 진행률 막대를 그리고(Wait-WithSpinner -ChildDrawsProgress), 안내 문구가 콘솔에 찍히면 줄이 밀려 막대와 겹친다.
+    $updateOutPath = "$env:TEMP\wsl_update_output.txt"
+    Remove-Item $updateOutPath -Force -ErrorAction SilentlyContinue
+    $updateProc = Start-Process wsl.exe -ArgumentList "--update" -PassThru -NoNewWindow -RedirectStandardOutput $updateOutPath -ErrorAction SilentlyContinue
     if (-not $updateProc) {
         Write-Warn "WSL 업데이트 프로세스를 시작할 수 없습니다. 업데이트를 건너뛰고 계속 진행합니다."
         return $false
@@ -377,7 +397,9 @@ function Invoke-WslUpdate {
 
     $waitSuccess = Wait-WithSpinner -Message "WSL 패키지 업데이트 진행 중" -Condition {
         return $updateProc.HasExited
-    } -MaxTimeoutSeconds 600
+    } -MaxTimeoutSeconds 600 -ChildDrawsProgress
+    $updateOut = ([string](Read-WslOutputFile -Path $updateOutPath)).Trim()
+    Remove-Item $updateOutPath -Force -ErrorAction SilentlyContinue
 
     # ⚠️ 위 설치 단계와 동일한 이유로 타임아웃 여부를 먼저 확인합니다 — 체크하지
     # 않으면 업데이트가 실제로 끝나지 않았는데도 조용히 다음 단계로 넘어갑니다.
@@ -398,6 +420,7 @@ function Invoke-WslUpdate {
     # 종료 코드를 끝내 읽지 못한($null) 경우는 실패로 단정하지 않습니다(설치 단계와 같은 이유).
     if ($null -ne $updateProc.ExitCode -and $updateProc.ExitCode -ne 0) {
         Write-Warn "WSL 업데이트가 실패했습니다. (종료 코드: $($updateProc.ExitCode)) 기존 버전으로 계속 진행합니다."
+        if ($updateOut) { Write-Host "    $updateOut" -ForegroundColor DarkGray }
         return $false
     }
     return $true
@@ -473,13 +496,14 @@ if (Test-Path "$env:TEMP\wsl_version_error.txt") { Remove-Item "$env:TEMP\wsl_ve
 # 3. WSL 엔진 미설치 → wsl --install --no-distribution 으로 설치
 if (-not $isWslEngineInstalled) {
     Write-Warn "WSL 구성 요소가 설치되어 있지 않거나 반응하지 않습니다. 설치를 진행합니다..."
-    # stderr를 캡처해두는 이유: 아래에서 실패 원인이 실제로 BIOS/UEFI 가상화 비활성화인지,
+    # 출력을 캡처해두는 이유: 아래에서 실패 원인이 실제로 BIOS/UEFI 가상화 비활성화인지,
     # 아니면 네트워크/Windows Update 등 다른 이유인지 구분해야 하기 때문입니다.
-    #   (wsl.exe 는 오류를 stdout 으로도 내므로 두 파일을 함께 받아 Read-WslOutputFile 로 읽습니다)
-    $installErrPath = "$env:TEMP\wsl_install_error.txt"
+    #   (wsl.exe 는 오류 문구를 stdout 으로 냅니다 — WSL 소스 WslClient.cpp 의 PrintMessage 기본값이 stdout)
+    #   stderr 는 리다이렉트하지 않습니다: wsl.exe 는 stderr 가 콘솔일 때만 내려받기·설치 진행률 막대를 그립니다
+    #   (파일로 받으면 막대를 아예 그리지 않아 스피너만 돌았음 — Wait-WithSpinner -ChildDrawsProgress).
     $installOutPath = "$env:TEMP\wsl_install_output.txt"
     $installProc = Start-Process wsl.exe -ArgumentList "--install --no-distribution" -PassThru -NoNewWindow `
-        -RedirectStandardOutput $installOutPath -RedirectStandardError $installErrPath -ErrorAction SilentlyContinue
+        -RedirectStandardOutput $installOutPath -ErrorAction SilentlyContinue
     # 설계 원칙 7번: Handle 을 미리 열어 아래 3010(재부팅 필요)·실패 종료 코드를 PS 5.1 에서도 읽을 수 있게 합니다.
     if ($installProc) { $null = $installProc.Handle }
 
@@ -491,7 +515,7 @@ if (-not $isWslEngineInstalled) {
 
     $waitSuccess = Wait-WithSpinner -Message "WSL 구성 요소 다운로드 및 기능 활성화 진행 중" -Condition {
         return $installProc.HasExited
-    } -MaxTimeoutSeconds 900
+    } -MaxTimeoutSeconds 900 -ChildDrawsProgress
 
     # ⚠️ $waitSuccess를 체크하지 않으면, 타임아웃(900초) 후에도 프로세스가 아직 실행
     # 중인 상태로 바로 아래 ExitCode를 확인하게 됩니다. PowerShell은 이 경우 예외를
@@ -505,8 +529,8 @@ if (-not $isWslEngineInstalled) {
         Exit-WslSetup 1
     }
 
-    $installErrContent = [string](Read-WslOutputFile -Path $installErrPath, $installOutPath)
-    Remove-Item $installErrPath, $installOutPath -Force -ErrorAction SilentlyContinue
+    $installErrContent = [string](Read-WslOutputFile -Path $installOutPath)
+    Remove-Item $installOutPath -Force -ErrorAction SilentlyContinue
 
     if ($installProc.ExitCode -eq 3010) {
         Write-Host ""
@@ -1166,30 +1190,30 @@ function Install-NewDevtools2Distro {
         $psi.FileName = "$env:SystemRoot\System32\wsl.exe"
         $psi.Arguments = "--import `"$wslName`" `"$wslInstallPath`" `"$tempTarPath`" --version 2"
         $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardError = $true
-        # wsl.exe 는 오류를 stderr 가 아니라 stdout 으로(UTF-16LE) 냅니다(실측) → stdout 도 받아 오류 상세에 씁니다.
-        #   파이프 버퍼가 가득 차 wsl.exe 가 멈추지 않도록 두 스트림을 시작 직후부터 비동기로 끝까지 읽어 둡니다.
+        # stderr 는 리다이렉트하지 않고 이 콘솔을 그대로 물려줍니다(CreateNoWindow = $false → 같은 콘솔 상속).
+        #   wsl.exe 는 stderr 가 콘솔일 때만 가져오기 진행률 막대를 그립니다(Wait-WithSpinner -ChildDrawsProgress).
+        $psi.CreateNoWindow = $false
+        $psi.RedirectStandardError = $false
+        # wsl.exe 는 오류를 stderr 가 아니라 stdout 으로(UTF-16LE) 냅니다(실측) → stdout 을 받아 오류 상세에 씁니다.
+        #   파이프 버퍼가 가득 차 wsl.exe 가 멈추지 않도록 시작 직후부터 비동기로 끝까지 읽어 둡니다.
         $psi.RedirectStandardOutput = $true
 
         $importProc = [System.Diagnostics.Process]::Start($psi)
         $importOutBuf = New-Object System.IO.MemoryStream
-        $importErrBuf = New-Object System.IO.MemoryStream
         $importReadTasks = @()
         if ($importProc) {
             $importReadTasks += $importProc.StandardOutput.BaseStream.CopyToAsync($importOutBuf)
-            $importReadTasks += $importProc.StandardError.BaseStream.CopyToAsync($importErrBuf)
         }
         $importWait = Wait-WithSpinner -Message "WSL 배포판 가상 디스크 생성 및 Import 중" -Condition {
             return ($null -eq $importProc) -or $importProc.HasExited
-        } -MaxTimeoutSeconds 600
+        } -MaxTimeoutSeconds 600 -ChildDrawsProgress
         if (-not $importWait -and $importProc) {
             # 600초는 안내 기준일 뿐입니다 — 느린 디스크·백신 검사 중이면 더 걸릴 수 있습니다.
             #   예전에는 여기서 아무 표시 없이 WaitForExit() 로 기다렸다가, 끝내 성공해도 "시간 초과"라 실패로 판정했습니다.
             Write-Warn "배포판 가져오기가 600초를 넘겼지만 아직 진행 중입니다. 끝날 때까지 계속 기다립니다(멈춘 것 같으면 Ctrl+C 로 중단)."
             $importWait = Wait-WithSpinner -Message "WSL 배포판 가져오기 계속 대기 중" -Condition {
                 return $importProc.HasExited
-            } -MaxTimeoutSeconds ([int]::MaxValue)
+            } -MaxTimeoutSeconds ([int]::MaxValue) -ChildDrawsProgress
         }
 
         $jobExit = 1
@@ -1198,7 +1222,7 @@ function Install-NewDevtools2Distro {
             $importProc.WaitForExit()
             $jobExit = $importProc.ExitCode
             try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$importReadTasks, 5000) } catch {}
-            $errDetail = ((ConvertFrom-WslOutputBytes $importErrBuf.ToArray()) + "`n" + (ConvertFrom-WslOutputBytes $importOutBuf.ToArray())).Trim()
+            $errDetail = (ConvertFrom-WslOutputBytes $importOutBuf.ToArray()).Trim()
             $importProc.Dispose()
         } else {
             $errDetail = "WSL 가져오기 프로세스를 시작할 수 없습니다."

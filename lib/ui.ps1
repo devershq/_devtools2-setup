@@ -319,31 +319,223 @@ function Wait-ProcessWithSpinner {
 # 정상 완료된 것처럼 다음 단계로 조용히 넘어갈 수 있습니다(0.setup-wsl.ps1에서 실측 확인:
 # PowerShell은 아직 안 끝난 프로세스의 .ExitCode를 읽어도 예외 없이 빈 값만 반환하므로
 # "-eq 3010" 등의 비교가 조용히 false가 되어버림).
+#
+# 진행률 표시 (선택 — 스피너만 돌면 멈춘 것처럼 보이는 긴 작업용):
+#   ● 기본: 스피너 옆에 걸린 시간("12초")을 붙입니다(리눅스 run_with_spinner 와 같은 모양).
+#   ● -ProgressFile <파일>: 자식 프로세스 출력(리다이렉트한 파일)에서 마지막 "45.0%" 를 읽어
+#     Download-WithProgress 와 같은 게이지 막대로 보여 줍니다(예: dism.exe). 숫자가 없으면 스피너만 돕니다.
+#   ● -ChildDrawsProgress: 자식이 콘솔에 직접 진행률 막대를 그리는 경우(wsl.exe --install/--update/--import).
+#     wsl.exe 는 stderr 가 "진짜 콘솔"일 때만 막대를 그리고(파일·파이프면 아무것도 안 그림 — WSL 소스
+#     ConsoleProgressBar.cpp 확인), 지금 커서 위치에 쓴 뒤 커서를 되돌립니다. 그래서 스피너 줄 아래 한 줄을
+#     비워 자식에게 주고, 스피너는 커서를 움직이지 않고 그 위 줄에만 다시 씁니다($Host.UI.RawUI.SetBufferContents).
+#     호출부는 자식의 stderr 를 리다이렉트하지 말고(콘솔 상속) stdout 만 파일로 받아야 합니다(줄이 밀리지 않게).
+#     콘솔 버퍼를 다룰 수 없는 호스트(ISE·출력 리다이렉트)에서는 막대와 겹치지 않도록 한 줄만 쓰고 조용히 기다립니다.
 function Wait-WithSpinner {
     param(
         [string]$Message,
         [scriptblock]$Condition,
-        [int]$MaxTimeoutSeconds = 300
+        [int]$MaxTimeoutSeconds = 300,
+        [string[]]$ProgressFile,
+        [switch]$ChildDrawsProgress
     )
     $spinner = $global:DT2_SPINNER_FRAMES
     $spinIdx = 0
     $startTime = Get-Date
+    $_wsPct = $null
+    # -ChildDrawsProgress: 스피너를 그릴 줄 번호($_wsRow). 콘솔 버퍼를 못 쓰면 $null → 한 줄만 쓰고 기다림
+    $_wsRow = $null
+    $_wsQuiet = $false
+    if ($ChildDrawsProgress) {
+        if (Test-Dt2ConsoleBuffer) {
+            Write-Host "  [$($spinner[0])] $Message..." -ForegroundColor Cyan
+            $_wsRow = $Host.UI.RawUI.CursorPosition.Y - 1
+        } else {
+            Write-Host "  [$($spinner[0])] $Message... (진행 상황은 아래에 표시됩니다)" -ForegroundColor Cyan
+            $_wsQuiet = $true
+        }
+    }
     while ($true) {
         $elapsed = (Get-Date) - $startTime
-        if ($elapsed.TotalSeconds -gt $MaxTimeoutSeconds) {
-            Write-Host "`r  [시간 초과] $Message (제한 시간 초과)        " -ForegroundColor Red
-            return $false
+        $_wsSec = [int][math]::Floor($elapsed.TotalSeconds)
+        $_wsTime = if ($_wsSec -ge 3) { " (${_wsSec}초)" } else { "" }
+        $_wsTimedOut = $elapsed.TotalSeconds -gt $MaxTimeoutSeconds
+        $done = $false
+        if (-not $_wsTimedOut) { $done = [bool](& $Condition) }
+        if ($_wsTimedOut -or $done) {
+            if ($_wsTimedOut) {
+                $_wsFinal = "  [시간 초과] $Message (제한 시간 초과)"; $_wsColor = 'Red'
+            } else {
+                $_wsFinal = "  [완료] $Message 완료!$_wsTime"; $_wsColor = 'Green'
+            }
+            if ($null -ne $_wsRow) {
+                # 자식이 쓰던 아래 줄을 지우고 스피너 줄로 돌아가 결과를 씀 → 커서는 결과 다음 줄 맨 앞
+                Write-Dt2ConsoleRow -Row ($_wsRow + 1) -Text "" -Color 'Gray'
+                Write-Dt2ConsoleRow -Row $_wsRow -Text "" -Color 'Gray'
+                try { $Host.UI.RawUI.CursorPosition = New-Object System.Management.Automation.Host.Coordinates 0, $_wsRow } catch {}
+                Write-Host ($_wsFinal + (" " * 8)) -ForegroundColor $_wsColor
+            } elseif ($_wsQuiet) {
+                Write-Host $_wsFinal -ForegroundColor $_wsColor
+            } else {
+                Write-Host ("`r" + $_wsFinal + (" " * 8)) -ForegroundColor $_wsColor
+            }
+            return (-not $_wsTimedOut)
         }
-        $done = [bool](& $Condition)
-        if ($done) {
-            Write-Host "`r  [완료] $Message 완료!        " -ForegroundColor Green
-            return $true
+
+        # 진행률 파일은 0.6초마다만 읽음(매 프레임 파일을 열면 비용이 큼)
+        if ($ProgressFile -and ($spinIdx % 4 -eq 0)) {
+            $_wsP = Get-Dt2LastPercent -Path $ProgressFile
+            if ($null -ne $_wsP) { $_wsPct = $_wsP }
         }
+
         $char = $spinner[$spinIdx % $spinner.Count]
-        Write-Host -NoNewline "`r  [$char] $Message...       " -ForegroundColor Cyan
+        $_wsLine = Format-Dt2SpinnerLine -Char $char -Message $Message -TimeText $_wsTime -Percent $_wsPct
+        if ($null -ne $_wsRow) {
+            # 자식이 무언가 출력해 커서가 예약한 줄(row+1)을 벗어나면, 지금 자리에 스피너 줄을 새로 잡음
+            $_wsCurY = $null
+            try { $_wsCurY = $Host.UI.RawUI.CursorPosition.Y } catch {}
+            if ($null -ne $_wsCurY -and $_wsCurY -ne ($_wsRow + 1)) {
+                Write-Host ""
+                $_wsRow = $Host.UI.RawUI.CursorPosition.Y - 1
+            }
+            Write-Dt2ConsoleRow -Row $_wsRow -Text $_wsLine -Color 'Cyan'
+        } elseif (-not $_wsQuiet) {
+            Write-Host -NoNewline ("`r" + $_wsLine + "       ") -ForegroundColor Cyan
+        }
         Start-Sleep -Milliseconds 150
         $spinIdx++
     }
+}
+
+# 문자열이 콘솔에서 차지하는 칸 수(한글·한자·전각·이모지는 2칸) — 줄이 창 폭을 넘어 접히지 않게 맞출 때 씀
+function Get-Dt2DisplayWidth {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return 0 }
+    $w = 0
+    foreach ($ch in $Text.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -ge 0xDC00 -and $c -le 0xDFFF) { continue }          # 서로게이트 뒤쪽(앞쪽에서 2칸으로 셈)
+        if (($c -ge 0x1100 -and $c -le 0x115F) -or ($c -ge 0x2E80 -and $c -le 0xA4CF) -or
+            ($c -ge 0xAC00 -and $c -le 0xD7A3) -or ($c -ge 0xF900 -and $c -le 0xFAFF) -or
+            ($c -ge 0xFE30 -and $c -le 0xFE4F) -or ($c -ge 0xFF00 -and $c -le 0xFF60) -or
+            ($c -ge 0xFFE0 -and $c -le 0xFFE6) -or ($c -ge 0xD800 -and $c -le 0xDBFF)) {
+            $w += 2
+        } else {
+            $w += 1
+        }
+    }
+    return $w
+}
+
+# 콘솔 창 폭(모르면 80)
+function Get-Dt2ConsoleWidth {
+    try {
+        $w = $Host.UI.RawUI.WindowSize.Width
+        if ($w -gt 0) { return [int]$w }
+    } catch {}
+    return 80
+}
+
+# 게이지 막대 문자열 "[=====  45.0%  ]" (가운데에 퍼센트) — Download-WithProgress·Wait-WithSpinner 공용
+function Format-Dt2ProgressBar {
+    param([double]$Percent, [int]$Width = 50)
+    if ($Percent -lt 0) { $Percent = 0 }
+    if ($Percent -gt 100) { $Percent = 100 }
+    $filled = [int][math]::Floor($Width * ($Percent / 100))
+    $pctStr = (" {0:N1}% " -f $Percent)
+    $leftLen = [int](($Width - $pctStr.Length) / 2)
+    $barChars = New-Object char[] $Width
+    for ($k = 0; $k -lt $Width; $k++) {
+        if ($k -ge $leftLen -and $k -lt ($leftLen + $pctStr.Length)) {
+            $barChars[$k] = $pctStr[$k - $leftLen]
+        } elseif ($k -lt $filled) {
+            $barChars[$k] = '='
+        } else {
+            $barChars[$k] = ' '
+        }
+    }
+    return "[" + (-join $barChars) + "]"
+}
+
+# 스피너 한 줄: "  [⠋] 메시지... [====  45.0%  ] (12초)" — 창 폭을 넘지 않게 막대 폭을 줄이거나 뺌
+#   (줄이 접히면 `r 로 되돌아갈 자리가 어긋나 줄이 계속 쌓임 — 리눅스 _common.sh _dt2_fit 과 같은 이유)
+function Format-Dt2SpinnerLine {
+    param([string]$Char, [string]$Message, [string]$TimeText = "", $Percent = $null)
+    $head = "  [$Char] $Message..."
+    $room = (Get-Dt2ConsoleWidth) - 1 - 8 - (Get-Dt2DisplayWidth ($head + $TimeText))   # 8 = 뒤에 덧쓰는 공백 여유
+    if ($null -ne $Percent) {
+        $barWidth = [math]::Min(40, $room - 3)            # " [" + "]"
+        if ($barWidth -ge 14) {
+            return "$head $(Format-Dt2ProgressBar -Percent $Percent -Width $barWidth)$TimeText"
+        }
+        $pctText = (" {0:N1}%" -f [double]$Percent)
+        if ($room -ge $pctText.Length) { return "$head$pctText$TimeText" }
+    }
+    if ($room -ge 0) { return "$head$TimeText" }
+    return $head
+}
+
+# 파일(들)의 끝부분에서 마지막 "45.0%" 숫자를 찾음(없으면 $null)
+#   ● 자식이 쓰는 중인 파일이라 공유 모드로 열고, 끝 8KB 만 읽음.
+#   ● UTF-16LE(wsl.exe 등)·OEM 코드 페이지(dism.exe) 모두 숫자와 % 는 같은 바이트라, NUL 을 지운 뒤 ASCII 로 봄.
+#   ● 소수점이 쉼표인 로캘("45,0%")도 받음.
+function Get-Dt2LastPercent {
+    param([string[]]$Path)
+    $best = $null
+    foreach ($p in $Path) {
+        if (-not $p -or -not (Test-Path -LiteralPath $p)) { continue }
+        $fs = $null
+        try {
+            $fs = New-Object System.IO.FileStream($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
+            $len = $fs.Length
+            if ($len -le 0) { continue }
+            $take = [int][math]::Min(8192, $len)
+            [void]$fs.Seek($len - $take, [System.IO.SeekOrigin]::Begin)
+            $buf = New-Object byte[] $take
+            $n = $fs.Read($buf, 0, $take)
+            $text = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n) -replace "`0", ""
+            $ms = [regex]::Matches($text, '(\d{1,3})(?:[.,](\d))?\s?%')
+            if ($ms.Count -gt 0) {
+                $m = $ms[$ms.Count - 1]
+                $v = [double]$m.Groups[1].Value
+                if ($m.Groups[2].Success) { $v += [double]$m.Groups[2].Value / 10 }
+                if ($v -le 100) { $best = $v }
+            }
+        } catch {
+        } finally {
+            if ($fs) { $fs.Dispose() }
+        }
+    }
+    return $best
+}
+
+# 콘솔 버퍼에 직접 쓸 수 있는지(커서 위치 읽기·SetBufferContents) — ISE·출력 리다이렉트면 $false
+function Test-Dt2ConsoleBuffer {
+    try {
+        if ([Console]::IsOutputRedirected) { return $false }
+        $null = $Host.UI.RawUI.CursorPosition
+        $null = $Host.UI.RawUI.BufferSize
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# 콘솔의 <Row> 줄을 커서를 움직이지 않고 통째로 다시 씀(남는 칸은 공백으로 지움)
+#   -ChildDrawsProgress 에서 자식(wsl.exe)이 커서 위치에 막대를 그리는 동안 스피너 줄만 갱신할 때 씀
+#   (커서를 옮겼다 되돌리면 그 사이 자식이 엉뚱한 줄에 막대를 그릴 수 있음)
+function Write-Dt2ConsoleRow {
+    param([int]$Row, [string]$Text, [string]$Color = 'Gray')
+    try {
+        $raw = $Host.UI.RawUI
+        $width = [int]$raw.BufferSize.Width - 1
+        if ($Row -lt 0 -or $width -le 0) { return }
+        $pad = $width - (Get-Dt2DisplayWidth $Text)
+        if ($pad -gt 0) { $Text += (" " * $pad) }
+        $bg = $raw.BackgroundColor
+        if ([int]$bg -lt 0) { $bg = [ConsoleColor]::Black }
+        $cells = $raw.NewBufferCellArray([string[]]@($Text), [ConsoleColor]$Color, $bg)
+        $raw.SetBufferContents((New-Object System.Management.Automation.Host.Coordinates 0, $Row), $cells)
+    } catch {}
 }
 
 # 시간이 걸리는 작업(scriptblock)을 같은 프로세스의 별도 실행 공간(runspace)에서 돌리고, 끝날 때까지 스피너 표시
@@ -538,22 +730,9 @@ function Download-WithProgress {
                     $lastUpdate = $now
                     if ($totalBytes -gt 0) {
                         $pct = ($downloadedBytes / $totalBytes) * 100
-                        $filled = [int]($barLen * ($pct / 100))
-                        $pctStr = (" {0:N1}% " -f $pct)
-                        $leftLen = [int](($barLen - $pctStr.Length) / 2)
-
-                        $barChars = New-Object char[] $barLen
-                        for ($k = 0; $k -lt $barLen; $k++) {
-                            if ($k -ge $leftLen -and $k -lt ($leftLen + $pctStr.Length)) {
-                                $barChars[$k] = $pctStr[$k - $leftLen]
-                            } elseif ($k -lt $filled) {
-                                $barChars[$k] = '='
-                            } else {
-                                $barChars[$k] = ' '
-                            }
-                        }
-                        $bar = -join $barChars
-                        Write-Host -NoNewline "`r   [$bar]"
+                        # 막대 모양은 Wait-WithSpinner -ProgressFile 과 같은 함수로 그림(Format-Dt2ProgressBar)
+                        $bar = Format-Dt2ProgressBar -Percent $pct -Width $barLen
+                        Write-Host -NoNewline "`r   $bar"
                     } else {
                         $mb = [math]::Round($downloadedBytes / 1MB, 1)
                         Write-Host -NoNewline "`r   [ 다운로드 중... ${mb} MB ]"
