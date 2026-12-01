@@ -296,11 +296,16 @@ dt2_sudo_auth() {
     fi
     # 비밀번호 줄에도 계정 이름을 넣습니다. sudo-rs(Ubuntu 25.10~ 기본)는 -p 문구를 "[sudo: <문구>] 비밀번호:" 로 감싸므로
     # 계정 이름만 넘기고, 기존 sudo 는 문구를 그대로 쓰므로 전체 문구를 넘깁니다(이름의 % 는 확장 문자라 %% 로).
+    # 다른 질문처럼 노란색으로 보이게 문구 앞에 색 코드를 넣습니다(두 sudo 모두 그대로 출력). sudo-rs 는 문구 뒤에
+    # "] 비밀번호:" 를 덧붙이므로 색을 문구 안에서 끝내지 않고, sudo 가 끝난 뒤 원래대로 돌립니다.
+    local _rc=0
     if sudo --version 2>/dev/null | grep -q 'sudo-rs'; then
-        sudo -v -p "${_user} 계정"
+        sudo -v -p "${_C_YELLOW}${_C_BOLD}${_user} 계정" || _rc=$?
     else
-        sudo -v -p "[sudo] ${_user//%/%%} 계정 비밀번호: "
+        sudo -v -p "${_C_YELLOW}${_C_BOLD}[sudo] ${_user//%/%%} 계정 비밀번호:${_C_RESET} " || _rc=$?
     fi
+    printf '%s' "$_C_RESET" >/dev/tty 2>/dev/null || true
+    return "$_rc"
 }
 
 # ── 다운로드 게이지 프로그레스 바 (완료 시 자동 삭제) ─────────────────
