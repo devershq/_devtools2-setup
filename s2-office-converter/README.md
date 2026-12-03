@@ -340,7 +340,7 @@ bash setup-s2-office-converter.sh --app-user s2conv --no-server     # 서버만 
 - 앱의 s2-docflow 버전과 서버 jar 의 버전을 맞춥니다. 요청 서명에 재전송 방지 값(`X-S2-Nonce`)이 들어간 뒤로, 그 전 버전의 앱은 새 서버에서
   401 을 받습니다 (서버 먼저 올리면 앱을 올릴 때까지 원격 변환이 실패하므로 함께 올림).
 - `--uninstall` 은 서버 설정(공유 비밀키 포함)·캐시까지 지웁니다. 다시 설치하면 비밀키가 새로 만들어지므로 앱의 `S2_DOCFLOW_SECRET` 도 바꿔야 합니다.
-- 앱 설정·API·보안·증설: s2-docflow 의 [docs/server.ko.md](https://github.com/devers2/s2-docflow/blob/main/docs/server.ko.md)
+- 앱 설정·API·보안·증설: s2-docflow 의 [docs/server.ko.md](https://github.com/devershq/s2-docflow/blob/main/docs/server.ko.md)
 
 ## s2-hwp
 
