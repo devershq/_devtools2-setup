@@ -1444,6 +1444,8 @@ bw_git_clone_with_fallback() {
 # ── Bitwarden 서버 항목 JSON 파싱 공용 헬퍼 ─────────────────────────────────────
 # 복수 폴더 청크(---ITEM_SPLIT--- 구분) 데이터를 파이썬으로 안전하게 파싱하여 fzf 형식으로 출력
 # 출력 형식: [표시]\t[itemID]\t[username]\t[uri]\t[has_key]
+# 서버 항목에서 SSH 개인 키를 넣는 사용자 지정 필드 이름(숨김 권장) — bw-server-manager 의 키 만들기·접속도 이 값을 씀
+BW_SSH_KEY_FIELD="SSH Key"
 bw_parse_server_items() {
     local raw_data="$1"
     [ -z "$raw_data" ] && return 0
@@ -1453,6 +1455,7 @@ import sys, json, re
 
 raw_all = sys.stdin.read()
 chunks = raw_all.split("---ITEM_SPLIT---")
+ssh_key_field = sys.argv[1].strip().lower()
 
 all_items = []
 for chunk in chunks:
@@ -1496,9 +1499,9 @@ for item in all_items:
         notes = ""
 
     clean_uri = re.sub(r"^[a-z]+://", "", raw_uri)
-    # SSH 개인 키: 사용자 지정 필드 "SSH Key"(숨김 권장) 또는 예전 방식인 메모(notes)
+    # SSH 개인 키: 사용자 지정 필드 BW_SSH_KEY_FIELD(숨김 권장) 또는 예전 방식인 메모(notes)
     key_field = next((f.get("value") or "" for f in (item.get("fields") or [])
-                      if isinstance(f, dict) and (f.get("name") or "").strip().lower() == "ssh key"), "")
+                      if isinstance(f, dict) and (f.get("name") or "").strip().lower() == ssh_key_field), "")
     if not isinstance(key_field, str):
         key_field = ""
     has_key = "KEY" if re.search(r"BEGIN .* PRIVATE KEY", key_field + "\n" + notes) else ""
@@ -1508,6 +1511,6 @@ for item in all_items:
         display += " 🔑"
 
     print(f"{display}\t{item_id}\t{username}\t{clean_uri}\t{has_key}")
-' <<< "$raw_data"
+' "$BW_SSH_KEY_FIELD" <<< "$raw_data"
 }
 
