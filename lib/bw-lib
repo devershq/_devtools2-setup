@@ -245,8 +245,11 @@ if [ -f "/dev/shm/bw_session_${_BW_UID}" ] && [ ! -L "/dev/shm/bw_session_${_BW_
 fi
 
 # 세션 파일 읽기: 내 소유의 일반 파일일 때만(남이 만든 파일·링크는 무시)
+# 오래 쓰지 않았으면(아래 "쓰지 않으면 자동 잠금") 잠그고 실패를 돌려준다. 읽을 때마다 마지막 사용 시각을 갱신한다.
 _bw_read_session_file() {
     [ -f "$_BW_SESSION_FILE" ] && [ ! -L "$_BW_SESSION_FILE" ] && [ -O "$_BW_SESSION_FILE" ] || return 1
+    bw_idle_lock_if_stale && return 1
+    _bw_touch_used
     cat "$_BW_SESSION_FILE"
 }
 # 세션 파일 쓰기: 같은 폴더에 600 임시 파일을 만든 뒤 mv(기존 파일·링크를 따라 쓰지 않음)
@@ -254,6 +257,47 @@ _bw_write_session_file() {
     local _tmp
     _tmp=$(umask 077; mktemp "${_BW_SESSION_FILE}.XXXXXX") || return 1
     printf '%s\n' "$1" >"$_tmp" && mv -f "$_tmp" "$_BW_SESSION_FILE" || { rm -f "$_tmp"; return 1; }
+    _bw_touch_used
+}
+
+# ── 쓰지 않으면 자동 잠금 ─────────────────────────────────────────────────────
+# 세션 키는 위 파일 하나를 모든 터미널(과 그 터미널에서 실행한 AI 도구)이 같이 쓰므로, 한 번 풀면 재시작할 때까지 풀린 채로 남았습니다.
+# 마지막 사용(세션 파일을 읽거나 쓴 때) 뒤 BW_IDLE_LOCK_MIN 분(기본 30, 0 = 끔)이 지나면 bw lock 하고 세션 파일을 지웁니다.
+# 잠긴 뒤에는 Alt+H 등에서 다시 마스터 비밀번호를 묻습니다.
+#   ● 마지막 사용 시각 = 세션 파일 옆 표시 파일(.used)의 수정 시각, 내용 = 그때의 BW_IDLE_LOCK_MIN
+#     (주기 검사가 사용자의 셸 환경 변수를 몰라도 같은 시간으로 잠그도록 값을 함께 적어 둠)
+#   ● 검사 시점: 세션 파일을 읽을 때마다(여기) + 설치돼 있으면 systemd 사용자 타이머가 1분마다(_devtools2 bw-idle-lock)
+#     — 타이머가 없는 환경에서도 다음 사용 때 잠기므로 오래된 세션을 쓰지는 않습니다.
+BW_IDLE_LOCK_MIN="${BW_IDLE_LOCK_MIN:-30}"
+_bw_used_stamp() { printf '%s' "${_BW_SESSION_FILE}.used"; }
+_bw_touch_used() {
+    local _stamp
+    _stamp=$(_bw_used_stamp)
+    # 남이 만든 파일·링크를 따라 쓰지 않도록 지우고 새로 만듦(세션 파일과 같은 폴더·권한)
+    rm -f "$_stamp" 2>/dev/null
+    (umask 077; printf '%s\n' "$BW_IDLE_LOCK_MIN" >"$_stamp") 2>/dev/null || true
+}
+# 반환: 0 = 오래 쓰지 않아 지금 잠갔음, 1 = 그대로(아직 시간 안 됨·끔·세션 없음)
+# 인수: $1 = quiet 면 안내를 출력하지 않음(주기 검사)
+bw_idle_lock_if_stale() {
+    local _stamp _limit _mtime
+    [ -f "$_BW_SESSION_FILE" ] && [ ! -L "$_BW_SESSION_FILE" ] && [ -O "$_BW_SESSION_FILE" ] || return 1
+    _stamp=$(_bw_used_stamp)
+    if [ -f "$_stamp" ] && [ ! -L "$_stamp" ] && [ -O "$_stamp" ]; then
+        _limit=$(head -c 16 "$_stamp" 2>/dev/null | tr -cd '0-9')
+        _mtime=$(stat -c %Y "$_stamp" 2>/dev/null || echo 0)
+    else
+        # 이 기능 이전에 저장된 세션: 세션 파일을 쓴 시각부터 잰다
+        _mtime=$(stat -c %Y "$_BW_SESSION_FILE" 2>/dev/null || echo 0)
+    fi
+    _limit="${_limit:-$BW_IDLE_LOCK_MIN}"
+    [ "$_limit" -gt 0 ] 2>/dev/null || return 1
+    [ $(($(date +%s) - _mtime)) -lt $((_limit * 60)) ] && return 1
+    BW_SESSION=$(cat "$_BW_SESSION_FILE" 2>/dev/null) bw lock </dev/null >/dev/null 2>&1 || true
+    rm -f "$_BW_SESSION_FILE" "$_stamp" "$(_bw_sync_stamp)"
+    unset BW_SESSION
+    [ "${1:-}" = quiet ] || echo "🔒 ${_limit}분 동안 쓰지 않아 Bitwarden 을 잠갔습니다(BW_IDLE_LOCK_MIN). 다시 잠금 해제해야 합니다." >&2
+    return 0
 }
 
 # ── 보관함 동기화 ─────────────────────────────────────────────────────────────
@@ -372,6 +416,8 @@ bw_ensure_session() {
         return 1
     fi
 
+    # 오래 쓰지 않았으면 잠금(환경 변수로 물려받은 세션도 버림 — 잠긴 뒤라 어차피 쓸 수 없음)
+    bw_idle_lock_if_stale
     # 저장된 세션키 로드 (환경변수 우선, 없으면 파일)
     if [ -z "${BW_SESSION:-}" ] && [ -f "$_BW_SESSION_FILE" ]; then
         BW_SESSION=$(_bw_read_session_file || true)
@@ -418,6 +464,8 @@ except:
     esac
 
     bw_sync_if_stale "$_sync_age"
+    # 환경 변수로 물려받은 세션으로 쓸 때도 마지막 사용으로 기록
+    [ -f "$_BW_SESSION_FILE" ] && _bw_touch_used
     return 0
 }
 

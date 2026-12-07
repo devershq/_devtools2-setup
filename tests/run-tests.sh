@@ -120,6 +120,34 @@ if command -v script >/dev/null 2>&1; then
 else
     echo "  SKIP  터미널 질문 시험 (script 없음)"
 fi
+echo "▶ 5b. 쓰지 않으면 자동 잠금"
+mkdir -p "$T/rt" && chmod 700 "$T/rt"
+# 가짜 bw: 부른 명령을 기록만 함. 세션 파일은 임시 XDG_RUNTIME_DIR 에
+idle() { XDG_RUNTIME_DIR="$T/rt" run "bw() { echo \"BW \$*\" >>'$T/bwlog'; }; $1"; }
+rm -f "$T/bwlog"
+out=$(idle '_bw_write_session_file key1; _bw_read_session_file; cat "$(_bw_used_stamp)"')
+check "세션을 쓰면 마지막 사용 기록(내용 = 잠글 분)" '[ "$(printf "key1\n30")" = "$out" ]' "$out"
+touch -d "-29 min" "$T/rt/bw_session.used"
+out=$(idle '_bw_read_session_file && echo OK')
+check "29분 지남 → 그대로 읽고 마지막 사용 갱신" 'grep -q "^OK" <<<"$out" && [ $(( $(date +%s) - $(stat -c %Y "$T/rt/bw_session.used") )) -lt 5 ] && [ ! -f "$T/bwlog" ]' "$out"
+touch -d "-31 min" "$T/rt/bw_session.used"; : >"$T/rt/bw_session.synced"
+out=$(idle '_bw_read_session_file && echo OK')
+check "31분 지남 → bw lock, 세션·표시 파일 삭제, 안내" '! grep -q "^OK" <<<"$out" && grep -q "30분 동안 쓰지 않아" <<<"$out" && grep -qx "BW lock" "$T/bwlog" && [ ! -e "$T/rt/bw_session" ] && [ ! -e "$T/rt/bw_session.used" ] && [ ! -e "$T/rt/bw_session.synced" ]' "$out"
+rm -f "$T/bwlog"
+out=$(idle 'BW_IDLE_LOCK_MIN=0; _bw_write_session_file key2' ; touch -d "-300 min" "$T/rt/bw_session.used"; idle '_bw_read_session_file')
+check "BW_IDLE_LOCK_MIN=0 → 잠그지 않음(기록된 값을 따름)" '[ "$out" = key2 ] && [ ! -f "$T/bwlog" ]' "$out"
+out=$(idle 'BW_IDLE_LOCK_MIN=5; _bw_write_session_file key3' ; touch -d "-6 min" "$T/rt/bw_session.used"; idle 'bw_idle_lock_if_stale quiet && echo LOCKED')
+check "주기 검사(quiet): 셸 환경 변수 없이 기록된 5분으로 잠그고 안내 없음" '[ "$out" = LOCKED ] && [ ! -e "$T/rt/bw_session" ]' "$out"
+idle '_bw_write_session_file key4' >/dev/null; rm -f "$T/rt/bw_session.used"; touch -d "-40 min" "$T/rt/bw_session"
+out=$(idle 'bw_idle_lock_if_stale quiet && echo LOCKED')
+check "표시 파일 없는 예전 세션 → 세션 파일 시각으로 판단" '[ "$out" = LOCKED ]' "$out"
+rm -f "$T/bwlog"
+idle '_bw_write_session_file key5' >/dev/null; touch -d "-31 min" "$T/rt/bw_session.used"
+out=$(idle 'export BW_SESSION=key5; _bw_do_unlock() { echo "UNLOCK sess=[${BW_SESSION:-}]"; return 1; }; bw() { echo "BW $*" >>"$XDG_RUNTIME_DIR/../bwlog"; [ "$1" = status ] && echo "{\"status\":\"locked\"}"; :; }; bw_ensure_session')
+check "환경 변수로 물려받은 세션도 오래됐으면 잠그고 다시 잠금 해제" 'grep -q "UNLOCK sess=\[\]" <<<"$out" && grep -qx "BW lock" "$T/bwlog"' "$out"
+ln -s "$T/elsewhere" "$T/rt/bw_session.used" 2>/dev/null; idle '_bw_write_session_file key6' >/dev/null
+check "표시 파일이 링크면 따라 쓰지 않음" '[ ! -e "$T/elsewhere" ] && [ ! -L "$T/rt/bw_session.used" ]'
+
 if [ "${DT2_TEST_NETWORK:-0}" = 1 ]; then
     # 실제 GitHub: 가짜 PAT 는 401 → 저장된 도우미를 썼다면 git 이 reject 로 이 줄을 지웠을 것
     out=$(run "_detect_account; echo STATE=\$ACC_STATE USER=\$ACC_USER")
