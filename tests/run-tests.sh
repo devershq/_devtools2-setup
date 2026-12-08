@@ -112,7 +112,7 @@ if command -v script >/dev/null 2>&1; then
     out=$(ask_tty "$EXPIRED" $'1\n')
     check "PAT 만료 질문: 1 → 갱신" 'grep -q "만료되었거나 폐기" <<<"$out" && grep -q "KEEP=y RENEW=1" <<<"$out"' "$out"
     out=$(ask_tty "$EXPIRED" $'9\n2\n')
-    check "PAT 만료 질문: 잘못된 값은 다시 묻고 2 → 일회성" 'grep -q "1, 2, 3 중에서" <<<"$out" && grep -q "KEEP=n RENEW=0" <<<"$out"' "$out"
+    check "PAT 만료 질문: 잘못된 값은 다시 묻고 2 → 일회성" 'grep -q "1 2 3 중 하나를" <<<"$out" && grep -q "KEEP=n RENEW=0" <<<"$out"' "$out"
     out=$(ask_tty "$EXPIRED" $'3\n')
     check "PAT 만료 질문: 3 → 중단(130)" 'grep -q "rc=130" <<<"$out"' "$out"
     out=$(ask_tty "$OTHER" $'1\n')

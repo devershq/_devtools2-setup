@@ -115,7 +115,7 @@ _need_commands() {
         command -v "$_c" >/dev/null 2>&1 || _missing+=("$_c")
     done
     [ "${#_missing[@]}" -eq 0 ] && return 0
-    command -v apt-get >/dev/null 2>&1 || _die "${_missing[*]} 이(가) 필요합니다. 먼저 설치하세요."
+    command -v apt-get >/dev/null 2>&1 || _die "필요한 명령이 없습니다: ${_missing[*]} — 먼저 설치하세요."
     print_info "필요한 명령을 설치합니다: ${_missing[*]}"
     # 출력은 숨기지 않습니다(-q: 진행 막대만 빼고 받기·설치 줄은 보임) — 느린 회선에서 멈춘 것처럼 보이지 않게
     _sudo apt-get update -q && _sudo apt-get install -y -q "${_missing[@]}" \
@@ -218,36 +218,33 @@ _ask_keep_account() {
     dt2_is_noninteractive && _die "질문할 터미널이 없습니다. DT2_KEEP_ACCOUNT=y 또는 n 으로 지정하세요."
     echo ""
     if [ "$ACC_STATE" = other ]; then
-        printf '%s\n' "${_C_YELLOW}${_C_BOLD}👉 이 PC 에 저장된 GitHub 계정(${ACC_LOGIN:-$ACC_USER})은 DevTools2 저장소 권한이 없습니다 (다른 사람의 계정).${_C_RESET}"
-        echo "   1) 일회성 설치 — Bitwarden 에 로그인해 설치에만 쓰고, 끝나면 지웁니다. 이 PC 의 계정은 그대로 둡니다."
-        echo "   2) 중단"
-        while true; do
-            prompt_read _ans "   선택 [1/2]:"
-            case "${_ans//[[:space:]]/}" in
-                1) KEEP=n; return 0 ;;
-                2) print_info "설치를 중단했습니다."; exit 130 ;;
-            esac
-            print_warn "1 또는 2 를 입력해 주세요."
-        done
+        # 공통 질문 함수(ui-lib)로 묻는다 — 기본값 없음("" — Enter 만 누르면 다시 물음, 목록 밖 입력도 다시 물음)
+        print_question "👉 이 PC 에 저장된 GitHub 계정(${ACC_LOGIN:-$ACC_USER})은 DevTools2 저장소 권한이 없습니다 (다른 사람의 계정)."
+        print_option 1 "일회성 설치 — Bitwarden 에 로그인해 설치에만 쓰고, 끝나면 지웁니다. 이 PC 의 계정은 그대로 둡니다."
+        print_option 2 "중단"
+        prompt_key _ans "   선택" "" 1 2
+        case "$_ans" in
+            1) KEEP=n; return 0 ;;
+            *) print_info "설치를 중단했습니다."; exit 130 ;;
+        esac
     fi
     if [ "$ACC_STATE" = expired ]; then
-        printf '%s\n' "${_C_YELLOW}${_C_BOLD}👉 이 PC 에 저장된 GitHub 계정(${ACC_USER})의 PAT 가 만료되었거나 폐기되었습니다.${_C_RESET}"
-        echo "   1) PAT 갱신 — 내 PC: Bitwarden 에 로그인해 새 PAT 를 이 PC 에 저장합니다 (기존 자격 증명은 백업)"
-        echo "   2) 일회성 설치 — 설치에만 쓰고 끝나면 지웁니다. 이 PC 의 계정은 그대로 둡니다."
-        echo "   3) 중단"
-        while true; do
-            prompt_read _ans "   선택 [1/2/3]:"
-            case "${_ans//[[:space:]]/}" in
-                1) KEEP=y RENEW=1; return 0 ;;
-                2) KEEP=n; return 0 ;;
-                3) print_info "설치를 중단했습니다."; exit 130 ;;
-            esac
-            print_warn "1, 2, 3 중에서 입력해 주세요."
-        done
+        print_question "👉 이 PC 에 저장된 GitHub 계정(${ACC_USER})의 PAT 가 만료되었거나 폐기되었습니다."
+        print_option 1 "PAT 갱신 — 내 PC: Bitwarden 에 로그인해 새 PAT 를 이 PC 에 저장합니다 (기존 자격 증명은 백업)"
+        print_option 2 "일회성 설치 — 설치에만 쓰고 끝나면 지웁니다. 이 PC 의 계정은 그대로 둡니다."
+        print_option 3 "중단"
+        prompt_key _ans "   선택" "" 1 2 3
+        case "$_ans" in
+            1) KEEP=y RENEW=1; return 0 ;;
+            2) KEEP=n; return 0 ;;
+            *) print_info "설치를 중단했습니다."; exit 130 ;;
+        esac
     fi
-    printf '%s\n' "${_C_YELLOW}${_C_BOLD}👉 설치에 사용할 Bitwarden/GitHub 계정을 현재 PC 에서 사용하시겠습니까? [y/n]${_C_RESET}"
-    echo "   y: 이 PC 에 Bitwarden 로그인과 GitHub 계정 정보(PAT·gh 로그인)를 저장합니다."
-    echo "   n: 일회성 설치 — 설치에만 사용하고, 끝나면 이 PC 에 계정 정보를 남기지 않습니다."
+    # 모양은 공통 질문 함수(print_question·print_option)로 맞추고, 입력은 아래에서 직접 읽는다
+    #   (prompt_key 는 한글 입력 상태의 ㅛ·ㅜ 를 받지 못해 — 이 질문은 설치 첫 질문이라 입력 상태를 모름)
+    print_question "👉 설치에 사용할 Bitwarden/GitHub 계정을 현재 PC 에서 사용하시겠습니까?"
+    print_option y "이 PC 에 Bitwarden 로그인과 GitHub 계정 정보(PAT·gh 로그인)를 저장합니다."
+    print_option n "일회성 설치 — 설치에만 사용하고, 끝나면 이 PC 에 계정 정보를 남기지 않습니다."
     # 기본값 없음: Enter 만 누르면 다시 묻습니다. 한글 입력 상태의 y·n 키(ㅛ·ㅜ)도 받습니다.
     while true; do
         prompt_read _ans "   선택 [y/n]:"

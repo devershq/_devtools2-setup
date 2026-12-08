@@ -293,7 +293,7 @@ if (-not ($wslFeatEnabled -and $vmFeatEnabled) -and -not (Test-Path $_wslResumeF
 
     Write-Host ""
     Write-Host "===========================================================================" -ForegroundColor Yellow
-    Write-Host "  ✅ WSL 필수 선택적 기능 활성화 완료!" -ForegroundColor Green
+    Write-Host "  ✅ WSL 필수 선택적 기능 활성화 완료" -ForegroundColor Green
     Write-Host "  🔄 변경 사항을 적용하려면 Windows를 재시작해야 합니다." -ForegroundColor Yellow
     Write-Host "===========================================================================" -ForegroundColor Yellow
     Write-Host ""
@@ -649,7 +649,7 @@ if ($isWslEngineInstalled -and -not $isUpdateRequired) {
         Write-Skip "WSL 최신 버전을 확인할 수 없어 업데이트 확인을 건너뜁니다."
     }
     elseif ($installedWslVersion -ge $latestWslVersion) {
-        Write-Skip "WSL 이(가) 이미 최신 버전입니다. ($installedWslVersion)"
+        Write-Skip "WSL이 이미 최신 버전입니다. ($installedWslVersion)"
     }
     else {
         Write-Info "WSL 최신 버전이 있습니다. ($installedWslVersion → $latestWslVersion)"
@@ -759,16 +759,9 @@ if ($registeredDistros -contains $wslName) {
     Remove-Item $confOutFile, "$confOutFile.err" -Force -ErrorAction SilentlyContinue
 
     if ($hasDefaultUser) {
-        Write-Success "기존에 설치된 WSL 배포판 '$wslName'이 이미 존재하여 이를 그대로 사용합니다."
-        Write-Warn "---------------------------------------------------------------------------"
-        Write-Warn " [새로운 배포판으로 깨끗하게 다시 설치하고 싶으신가요?]"
-        Write-Warn " 아래 명령어를 실행하여 기존 배포판을 완전히 삭제한 뒤, 이 스크립트를 다시 실행해 주세요."
-        Write-Host ""
-        Write-Host "   wsl --unregister $wslName" -ForegroundColor Red
-        Write-Warn "   (※ 주의: 기존 배포판 내의 모든 파일과 설정이 영구적으로 지워집니다.)"
-        Write-Warn "---------------------------------------------------------------------------"
-        Write-Host ""
-        Write-Success "기존 배포판 사용 준비 완료. 다음 단계로 진행합니다."
+        Write-Success "이미 있는 WSL 배포판을 그대로 사용합니다: $wslName"
+        # 새로 설치하는 방법은 한 줄로만 알린다(지우면 배포판 안의 파일이 모두 사라지므로 명령을 직접 실행하게 함)
+        Write-Info "새로 설치하려면 'wsl --unregister $wslName' 로 지운 뒤 다시 실행하세요 (배포판 안의 파일·설정이 모두 지워짐)."
     } elseif (-not $confReadOk) {
         Write-Fail "기존 배포판 '$wslName'의 상태(/etc/wsl.conf)를 확인하지 못했습니다(WSL 일시 오류일 수 있음)."
         Write-Warn "데이터 보호를 위해 배포판을 삭제하지 않고 중단합니다. 잠시 후 다시 실행하거나 아래 명령으로 상태를 확인해 주세요:"
@@ -777,14 +770,14 @@ if ($registeredDistros -contains $wslName) {
         Pause-Script
         Exit-WslSetup 1
     } else {
-        Write-Warn "기존 배포판 '$wslName'이 등록되어 있으나, 이전 실행 중단으로 인해 사용자 계정 및 환경 설정(Step 3-5)이 완료되지 않았습니다."
+        Write-Warn "기존 배포판 '$wslName'가 등록되어 있으나, 이전 실행 중단으로 인해 사용자 계정 및 환경 설정(Step 3-5)이 완료되지 않았습니다."
         Write-Warn "초기화(unregister)하면 이 배포판 안의 모든 파일이 영구적으로 삭제됩니다."
-        if (Prompt-Confirm "미완성 배포판 '$wslName'을 삭제하고 새로 설치하시겠습니까?" "N") {
+        if (Prompt-Confirm "미완성 배포판 '$wslName'를 삭제하고 새로 설치하시겠습니까?" "N") {
             Write-Info "미완성 배포판을 초기화(unregister)하고 설치를 다시 시작합니다..."
             wsl.exe --unregister $wslName 2>$null
             if ($LASTEXITCODE -ne 0) {
                 # 실패한 채 진행하면 비밀번호·내려받기까지 마친 뒤 import 단계에서야 실패한다
-                Write-Fail "배포판 '$wslName' 을(를) 삭제하지 못했습니다 (종료 코드: $LASTEXITCODE). 'wsl --shutdown' 후 다시 실행해 주세요."
+                Write-Fail "배포판 '$wslName' 삭제 실패 (종료 코드: $LASTEXITCODE). 'wsl --shutdown' 후 다시 실행해 주세요."
                 Pause-Script
                 Exit-WslSetup 1
             }
@@ -909,7 +902,7 @@ function Install-NewDevtools2Distro {
             #    이미 있는 가상 디스크를 그 자리에서 등록하는 명령은 --import-in-place 입니다.
             wsl --import-in-place $wslName $existingVhdx
             if ($LASTEXITCODE -eq 0) {
-                Write-Success "기존 가상 디스크 재등록 완료!"
+                Write-Success "기존 가상 디스크 재등록 완료"
                 $skipDownload = $true
                 $installedDistroDesc = "Ubuntu (기존 가상 디스크 재등록)"
             } else {
@@ -1092,7 +1085,7 @@ function Install-NewDevtools2Distro {
             if ($candidate -match '^[a-z_][a-z0-9_-]{0,31}$' -and $reservedUsers -notcontains $candidate -and $candidate -notlike 'systemd-*') {
                 $createdUsername = $candidate
             } elseif ($candidate -match '^[a-z_][a-z0-9_-]{0,31}$') {
-                Write-Warn "'$candidate' 은(는) 배포판에 이미 있는 시스템 계정 이름이라 사용할 수 없습니다. 다른 이름을 입력해 주세요."
+                Write-Warn "'$candidate': 배포판에 이미 있는 시스템 계정 이름이라 사용할 수 없습니다. 다른 이름을 입력해 주세요."
                 Write-Host ""
             } else {
                 Write-Warn "사용자 계정명은 영문 소문자, 숫자, 하이픈(-), 밑줄(_)만, 32자 이하로 사용할 수 있습니다. (입력값: '$candidate')"
@@ -1260,7 +1253,7 @@ function Install-NewDevtools2Distro {
             Pause-Script
             Exit-WslSetup 1
         }
-        Write-Success "WSL 배포판 '$wslName' 생성 완료!"
+        Write-Success "WSL 배포판 '$wslName' 생성 완료"
 
         # ── 5. 기본 계정 생성 및 시스템 설정 초기화 (root 권한 1회 설정) ─────────
         Write-Step "[Step 3-5] 기본 계정 및 시스템 환경 구성"
@@ -1347,7 +1340,7 @@ EOF
         # 3) Windows Interop 핸들러 등록
         Register-WslInterop $wslName
 
-        Write-Success "WSL 시스템 환경 및 사용자($createdUsername) 구성 완료!"
+        Write-Success "WSL 시스템 환경 및 사용자($createdUsername) 구성 완료"
 
         # 4) /etc/wsl.conf 의 [user] default=$createdUsername 및 systemd 설정을 즉시 적용하기 위해 배포판 종료(terminate)
         wsl --terminate $wslName 2>$null
@@ -1366,7 +1359,7 @@ if ($isNewDistroInstall) {
 if ($isNewDistroInstall) {
 Write-Host ""
 Write-Host "===========================================================================" -ForegroundColor DarkCyan
-Write-Host "🎉 WSL 설치 및 환경 설정 완료!" -ForegroundColor Green
+Write-Host "🎉 WSL 설치 및 환경 설정 완료" -ForegroundColor Green
 Write-Host ""
 Write-Host "  설치된 배포판 : $installedDistroDesc" -ForegroundColor White
 Write-Host "  인스턴스 이름 : $wslName" -ForegroundColor White
