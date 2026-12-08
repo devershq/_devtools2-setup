@@ -194,14 +194,12 @@ prompt_read() {
         eval "$_pr_var=\"\""
         return 0
     fi
-    stty sane 2>/dev/null || true
     dt2_tty_flush_input   # 설치 중(DT2_TTY_QUIET) 미리 눌린 키가 답으로 읽히지 않게 버림
-    { stty echo </dev/tty; } 2>/dev/null || true
+    normalize_tty         # 줄 단위 입력·Enter·되비추기 켜기 — 답을 읽는 /dev/tty 에 맞춤(다른 질문 함수와 같은 공용 함수)
     prompt_input "$@"
     # shellcheck disable=SC2229  # 변수 이름을 받아 그 변수에 읽음 (의도한 동작)
     IFS= read -r "$_pr_var" </dev/tty || true
     dt2_clean_input "$_pr_var"
-    stty sane 2>/dev/null || true
     dt2_tty_requiet       # 설치 중이면 답을 받은 뒤 다시 되비추기 끔
     echo ""
 }
