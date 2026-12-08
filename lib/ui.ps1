@@ -348,7 +348,7 @@ function Wait-ProcessWithSpinner {
 #     콘솔 버퍼를 다룰 수 없는 호스트(ISE·출력 리다이렉트)에서는 막대와 겹치지 않도록 한 줄만 쓰고 조용히 기다립니다.
 #
 # 끝났을 때 남기는 줄:
-#   ● "[완료] <문구> 완료! (N초)" — 문구 끝의 "(진행) 중"은 떼어 씁니다("설치 진행 중" → "설치 완료!", "확인 중 (WSL)" → "확인 (WSL) 완료!").
+#   ● "[완료] <문구> 완료 (N초)" — 문구 끝의 "(진행) 중"은 떼어 씁니다("설치 진행 중" → "설치 완료", "확인 중 (WSL)" → "확인 (WSL) 완료").
 #     예전에는 "설치 진행 중 완료!" 처럼 어색하게 이어졌습니다.
 #   ● -NoDoneLine: 성공·실패를 호출부가 바로 다음 줄로 따로 알리는 경우(예: winget 설치 → "[성공] … 설치 완료") 완료 줄을
 #     남기지 않고 스피너 줄을 지웁니다(같은 내용이 두 줄로 나오지 않게). 제한 시간 초과 줄은 그대로 남깁니다.
@@ -392,7 +392,7 @@ function Wait-WithSpinner {
                 $_wsFinal = "  [시간 초과] $Message (제한 시간 초과)"; $_wsColor = 'Red'
             } else {
                 $_wsDoneMsg = $Message -replace '\s*(진행\s*)?중(\s*\([^)]*\))?(\.\.\.)?\s*$', '$2'
-                $_wsFinal = "  [완료] $_wsDoneMsg 완료!$_wsTime"; $_wsColor = 'Green'
+                $_wsFinal = "  [완료] $_wsDoneMsg 완료$_wsTime"; $_wsColor = 'Green'
                 if ($NoDoneLine) { $_wsFinal = "" }
             }
             if ($null -ne $_wsRow) {
@@ -625,14 +625,16 @@ function Invoke-WithSpinner {
         [string]$Message,
         [scriptblock]$ScriptBlock,
         [object[]]$ArgumentList = @(),
-        [int]$MaxTimeoutSeconds = 600
+        [int]$MaxTimeoutSeconds = 600,
+        # 완료 줄을 남기지 않음(Wait-WithSpinner -NoDoneLine) — 호출부가 결과를 따로 알리거나, 알릴 필요가 없는 내부 확인일 때
+        [switch]$NoDoneLine
     )
     $ps = [powershell]::Create()
     [void]$ps.AddScript($ScriptBlock.ToString())
     foreach ($arg in $ArgumentList) { [void]$ps.AddArgument($arg) }
     $handle = $ps.BeginInvoke()
     $cond = { $handle.IsCompleted }.GetNewClosure()
-    $null = Wait-WithSpinner -Message $Message -Condition $cond -MaxTimeoutSeconds $MaxTimeoutSeconds
+    $null = Wait-WithSpinner -Message $Message -Condition $cond -MaxTimeoutSeconds $MaxTimeoutSeconds -NoDoneLine:$NoDoneLine
     $result = $null
     try {
         if ($handle.IsCompleted) {
@@ -712,9 +714,9 @@ function Invoke-WslShutdown {
         # 디스트로가 멈췄으면 성공
         if (-not (Test-WslDistroRunning -Distro $Distro)) {
             $sec = [int]$elapsed.TotalSeconds
-            # 문구 끝 "(진행) 중"은 떼어 씀(Wait-WithSpinner 와 같은 규칙 — "대기 중 완료!" 대신 "대기 완료!")
+            # 문구 끝 "(진행) 중"은 떼어 씀(Wait-WithSpinner 와 같은 규칙 — "대기 중 완료" 대신 "대기 완료")
             $_doneMsg = $ShutdownMessage -replace '\s*(진행\s*)?중(\s*\([^)]*\))?(\.\.\.)?\s*$', '$2'
-            Write-Host "`r  [완료] $_doneMsg 완료! (${sec}초 소요)   " -ForegroundColor Green
+            Write-Host "`r  [완료] $_doneMsg 완료 (${sec}초 소요)   " -ForegroundColor Green
             return $true
         }
 
