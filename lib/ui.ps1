@@ -19,8 +19,26 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 # ==============================================================================
 $global:DT2_SPINNER_FRAMES = @('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏')
 
+# 하위 스크립트로 실행 중인지 — 마스터(setup-devtools2-wsl.ps1)가 Invoke-Dt2LocalScript -Nested 로 부르는 동안 참.
+#   이때 하위 스크립트의 큰 배너(=====)·"[Step N]" 번호는 마스터의 단계 번호와 섞이므로 짧은 소제목으로 바꿔 씁니다
+#   (예전: "[Step 4] → (1/4) AutoHotkey → [Step 1] WSL 배포판 감지 → [Step 2] …").
+function Test-Dt2Nested { return [bool]$global:DT2_NESTED }
+
+# 하위 스크립트의 배너 구분선 — 단독 실행이면 "=====", 마스터 안(-Nested)이면 출력하지 않음
+function Write-Dt2Rule {
+    param([string]$Color = 'DarkCyan')
+    if (-not (Test-Dt2Nested)) {
+        Write-Host "===========================================================================" -ForegroundColor $Color
+    }
+}
+
 function Write-Step {
     param([string]$Message)
+    if (Test-Dt2Nested) {
+        # 마스터 안: "[Step N] " 번호를 떼고 한 줄 소제목으로
+        Write-Host ("  · " + ($Message -replace '^\s*\[Step [^\]]*\]\s*', '')) -ForegroundColor Cyan
+        return
+    }
     Write-Host ""
     Write-Host "===========================================================================" -ForegroundColor DarkGray
     Write-Host " $Message" -ForegroundColor Cyan
@@ -293,11 +311,13 @@ function Prompt-Password {
 # 프로세스 종료 시까지 스피너를 표시해 대기 (타임아웃 없음 — 프로세스가 끝날 때까지 무조건 대기)
 # 프로젝트 표준 유니코드 점자 회전 기호(Braille spinner) 사용
 #   ● 기다리는 모양은 Wait-WithSpinner 와 같습니다(걸린 시간·받은 양, -ProgressFile 을 주면 진행 막대).
+#   ● -NoDoneLine: 끝나면 "[완료] …" 줄을 남기지 않고 스피너 줄을 지웁니다(Wait-WithSpinner 설명 참고).
 function Wait-ProcessWithSpinner {
     param(
         [System.Diagnostics.Process]$Process,
         [string]$Message,
-        [string[]]$ProgressFile
+        [string[]]$ProgressFile,
+        [switch]$NoDoneLine
     )
     # Start-Process 가 실패하면(실행 파일 없음 등) $null 이 넘어오는데, 그대로 두면 $null.HasExited 가
     # 항상 비어 있어 아래 루프가 영원히 돕니다(실측) → 바로 돌아갑니다. 호출부는 ExitCode 로 실패를 판정합니다.
@@ -307,7 +327,7 @@ function Wait-ProcessWithSpinner {
     }
     # 조건 블록은 Wait-WithSpinner 안에서 실행되므로 이 함수의 $Process 를 묶어 둡니다(GetNewClosure — 이름이 겹쳐도 안전하게)
     $cond = { $Process.HasExited }.GetNewClosure()
-    $null = Wait-WithSpinner -Message $Message -Condition $cond -MaxTimeoutSeconds ([int]::MaxValue) -ProgressFile $ProgressFile
+    $null = Wait-WithSpinner -Message $Message -Condition $cond -MaxTimeoutSeconds ([int]::MaxValue) -ProgressFile $ProgressFile -NoDoneLine:$NoDoneLine
 }
 
 # 조건(scriptblock)이 참이 될 때까지 스피너를 표시해 대기 (타임아웃 지원, 초과 시 $false 반환)
@@ -326,13 +346,20 @@ function Wait-ProcessWithSpinner {
 #     비워 자식에게 주고, 스피너는 그 위 줄에만 다시 씁니다(Write-Dt2ConsoleRow — 커서 저장·복원 VT 문자열 한 번 쓰기).
 #     호출부는 자식의 stderr 를 리다이렉트하지 말고(콘솔 상속) stdout 만 파일로 받아야 합니다(줄이 밀리지 않게).
 #     콘솔 버퍼를 다룰 수 없는 호스트(ISE·출력 리다이렉트)에서는 막대와 겹치지 않도록 한 줄만 쓰고 조용히 기다립니다.
+#
+# 끝났을 때 남기는 줄:
+#   ● "[완료] <문구> 완료! (N초)" — 문구 끝의 "(진행) 중"은 떼어 씁니다("설치 진행 중" → "설치 완료!", "확인 중 (WSL)" → "확인 (WSL) 완료!").
+#     예전에는 "설치 진행 중 완료!" 처럼 어색하게 이어졌습니다.
+#   ● -NoDoneLine: 성공·실패를 호출부가 바로 다음 줄로 따로 알리는 경우(예: winget 설치 → "[성공] … 설치 완료") 완료 줄을
+#     남기지 않고 스피너 줄을 지웁니다(같은 내용이 두 줄로 나오지 않게). 제한 시간 초과 줄은 그대로 남깁니다.
 function Wait-WithSpinner {
     param(
         [string]$Message,
         [scriptblock]$Condition,
         [int]$MaxTimeoutSeconds = 300,
         [string[]]$ProgressFile,
-        [switch]$ChildDrawsProgress
+        [switch]$ChildDrawsProgress,
+        [switch]$NoDoneLine
     )
     $spinner = $global:DT2_SPINNER_FRAMES
     $spinIdx = 0
@@ -364,18 +391,23 @@ function Wait-WithSpinner {
             if ($_wsTimedOut) {
                 $_wsFinal = "  [시간 초과] $Message (제한 시간 초과)"; $_wsColor = 'Red'
             } else {
-                $_wsFinal = "  [완료] $Message 완료!$_wsTime"; $_wsColor = 'Green'
+                $_wsDoneMsg = $Message -replace '\s*(진행\s*)?중(\s*\([^)]*\))?(\.\.\.)?\s*$', '$2'
+                $_wsFinal = "  [완료] $_wsDoneMsg 완료!$_wsTime"; $_wsColor = 'Green'
+                if ($NoDoneLine) { $_wsFinal = "" }
             }
             if ($null -ne $_wsRow) {
                 # 자식이 쓰던 아래 줄을 지우고 스피너 줄로 돌아가 결과를 씀 → 커서는 결과 다음 줄 맨 앞
                 Write-Dt2ConsoleRow -Row ($_wsRow + 1) -Text "" -Color 'Gray'
                 Write-Dt2ConsoleRow -Row $_wsRow -Text "" -Color 'Gray'
                 try { $Host.UI.RawUI.CursorPosition = New-Object System.Management.Automation.Host.Coordinates 0, $_wsRow } catch {}
-                Write-Host ($_wsFinal + (" " * 8)) -ForegroundColor $_wsColor
+                if ($_wsFinal) { Write-Host ($_wsFinal + (" " * 8)) -ForegroundColor $_wsColor }
             } elseif ($_wsQuiet) {
-                Write-Host $_wsFinal -ForegroundColor $_wsColor
-            } else {
+                if ($_wsFinal) { Write-Host $_wsFinal -ForegroundColor $_wsColor }
+            } elseif ($_wsFinal) {
                 Write-Host ("`r" + $_wsFinal + (" " * 8)) -ForegroundColor $_wsColor
+            } else {
+                # 완료 줄 없이 끝냄: 스피너 줄을 공백으로 덮고 줄 맨 앞으로 돌아감(다음 출력이 그 자리에 씀)
+                Write-Host -NoNewline ("`r" + (" " * ((Get-Dt2ConsoleWidth) - 1)) + "`r")
             }
             return (-not $_wsTimedOut)
         }
@@ -680,7 +712,9 @@ function Invoke-WslShutdown {
         # 디스트로가 멈췄으면 성공
         if (-not (Test-WslDistroRunning -Distro $Distro)) {
             $sec = [int]$elapsed.TotalSeconds
-            Write-Host "`r  [완료] $ShutdownMessage 완료! (${sec}초 소요)   " -ForegroundColor Green
+            # 문구 끝 "(진행) 중"은 떼어 씀(Wait-WithSpinner 와 같은 규칙 — "대기 중 완료!" 대신 "대기 완료!")
+            $_doneMsg = $ShutdownMessage -replace '\s*(진행\s*)?중(\s*\([^)]*\))?(\.\.\.)?\s*$', '$2'
+            Write-Host "`r  [완료] $_doneMsg 완료! (${sec}초 소요)   " -ForegroundColor Green
             return $true
         }
 
@@ -993,13 +1027,21 @@ function Get-Dt2RepoRoot {
 }
 
 # 파일을 UTF-8 로 읽어 스크립트블록으로 실행합니다 (PS 5.1·7 공통, 인자는 해시테이블로 — 배열 스플래팅은 이름이 바인딩되지 않음)
+#   -Nested: 마스터가 하위 단계로 부를 때 — 실행하는 동안 Test-Dt2Nested 가 참(위 Write-Step·Write-Dt2Rule 설명)
 function Invoke-Dt2LocalScript {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [hashtable]$Arguments = @{}
+        [hashtable]$Arguments = @{},
+        [switch]$Nested
     )
     $content = [System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false))
-    & ([scriptblock]::Create($content)) @Arguments
+    $prevNested = $global:DT2_NESTED
+    if ($Nested) { $global:DT2_NESTED = $true }
+    try {
+        & ([scriptblock]::Create($content)) @Arguments
+    } finally {
+        $global:DT2_NESTED = $prevNested
+    }
 }
 
 function Get-ElevatedRelaunchCommand {
