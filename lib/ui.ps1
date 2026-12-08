@@ -174,6 +174,17 @@ function Write-Question {
     Write-Host $Message -ForegroundColor Cyan
 }
 
+# 미리 눌린 키 버리기 — 질문을 읽기 직전에 부릅니다(질문 함수 Read-Dt2Input·Prompt-Password·Pause-Script 가 모두 부름).
+#   Windows 콘솔은 입력을 읽지 않는 동안 누른 키를 화면에 찍지 않고 모아 두었다가 다음 Read-Host 의 답으로 넣습니다
+#   — winget 설치처럼 오래 걸리는 단계에서 무심코 누른 키·Enter 로 다음 질문이 저절로 넘어갈 수 있어 버립니다(bash 는 ui-lib 의 dt2_tty_flush_input).
+#   입력이 파이프·파일로 들어오면(무인 실행) 미리 넣은 답이므로 건드리지 않습니다. 콘솔이 아닌 호스트(ISE 등)는 실패를 무시합니다.
+#   새 질문도 이 파일의 질문 함수로 만들면 자동으로 적용됩니다(Read-Host 를 직접 쓰지 않기 — tests/run-all-tests 8-19).
+function Clear-Dt2PendingInput {
+    try {
+        if (-not [Console]::IsInputRedirected) { $Host.UI.RawUI.FlushInputBuffer() }
+    } catch { }
+}
+
 function Pause-Script {
     # 기본 메시지: 이 함수를 부르는 호출부는 대부분 곧이어 exit 하는 상황이라
     # "계속하려면"이 아니라 "종료합니다"가 정확합니다(0.setup-wsl.ps1에서 실측 확인 —
@@ -182,6 +193,7 @@ function Pause-Script {
     param([string]$Message = "엔터(Enter) 키를 누르면 종료합니다")
     Write-Host ""
     Write-Host "👉 ${Message}: " -ForegroundColor Yellow -NoNewline
+    Clear-Dt2PendingInput
     [void][System.Console]::ReadLine()
 }
 
@@ -237,6 +249,7 @@ function ConvertTo-Dt2CleanInput {
 # Read-Host + 입력값 정리 (자유 입력은 Read-Host 대신 이 함수를 씁니다)
 function Read-Dt2Input {
     param([string]$Prompt = '')
+    Clear-Dt2PendingInput
     $raw = if ($Prompt) { Read-Host $Prompt } else { Read-Host }
     return (ConvertTo-Dt2CleanInput $raw)
 }
@@ -371,6 +384,7 @@ function Prompt-Password {
         }
 
         Write-Host $Message -ForegroundColor Yellow -NoNewline
+        Clear-Dt2PendingInput
         $securePw = Read-Host -AsSecureString
 
         # 평문으로 변환하여 유효성 및 비영문(Non-ASCII) 포함 여부 검증
@@ -1167,7 +1181,7 @@ function Get-ElevatedRelaunchCommand {
         $repoRoot = if ($ScriptFilePath -match '^(.*?)\\scripts\\windows\\') { $Matches[1] } else { Get-Dt2RepoRoot }
         $prefix = "`$env:DT2_REPO_WIN = $(& $q $repoRoot); "
     }
-    return "$prefix" + "try { $invoke } finally { Write-Host ''; [void](Read-Host '엔터(Enter) 키를 누르면 이 관리자 창을 닫습니다') }"
+    return "$prefix" + "try { $invoke } finally { Write-Host ''; try { `$Host.UI.RawUI.FlushInputBuffer() } catch { }; [void](Read-Host '엔터(Enter) 키를 누르면 이 관리자 창을 닫습니다') }"
 }
 
 function Start-ElevatedRelaunch {
