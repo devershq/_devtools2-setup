@@ -24,6 +24,95 @@ $global:DT2_SPINNER_FRAMES = @('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', 
 #   (예전: "[Step 4] → (1/4) AutoHotkey → [Step 1] WSL 배포판 감지 → [Step 2] …").
 function Test-Dt2Nested { return [bool]$global:DT2_NESTED }
 
+# ── 조사 고르기 ──────────────────────────────────────────────────────────────
+# 사용법: Get-Dt2Josa <낱말> <조사>  → 낱말 + 알맞은 조사 (예: "$(Get-Dt2Josa 'Orca' '을')" → "Orca를")
+# 메시지의 "X 을(를)" 처럼 두 조사를 함께 쓰지 않게 합니다. 규칙은 리눅스 dt2_josa(lib/ui-lib)와 같습니다
+# (s2-util S2StringUtil.appendJosa 와 같고, 영문만 읽은 소리로 어림).
+#   ● 조사는 짝 중 하나만 주면 됨('을'·'를' 어느 쪽이든). 예전 짝 표기('을를'·'이가'·'은는')도 받음.
+#     을/를 · 이/가 · 은/는 · 과/와 · 으로/로 · 이나/나 · 이란/란 · 아/야 · 이어/여 · 이에/예 · 이며/며 · 이든/든 · 이라/라 · 이랑/랑
+#     목록에 없는 조사(에·의·도 등)는 그대로 붙임
+#   ● 으로/로: ㄹ 받침이면 '로'(1·7·8 도)
+#   ● 따옴표로 끝나면 따옴표 안, 괄호로 끝나면 괄호 앞 낱말(앞이 비었으면 안쪽)로 판단
+#   ● 한글: 받침으로 정확히 / 숫자: 한국어 읽기(0 영·1 일·3 삼·6 육·7 칠·8 팔 은 받침 있음)
+#   ● 영문: 읽은 소리로 어림 — 끝 글자 l·m·n·b·c·k·p·t(끝 e 앞이 l·m·n 이면 그 글자)면 받침 있음(l 은 ㄹ),
+#     대문자 약어(두 글자 이상)는 알파벳 이름으로 — L·M·N·R 만 받침(L·R 은 ㄹ)
+function Get-Dt2Josa([string]$Word, [string]$Pair) {
+    if ([string]::IsNullOrWhiteSpace($Word) -or [string]::IsNullOrEmpty($Pair)) { return $Word }
+    $t = $Word.Trim()
+    $j = $Pair
+    switch ($j) { '을를' { $j = '을' } '이가' { $j = '이' } '은는' { $j = '은' } '과와' { $j = '과' } '와과' { $j = '과' } '으로로' { $j = '으로' } }
+    $rules = @(
+        @('을','를'), @('이','가'), @('은','는'), @('과','와'), @('으로','로'), @('이나','나'), @('이란','란'),
+        @('아','야'), @('이어','여'), @('이에','예'), @('이며','며'), @('이든','든'), @('이라','라'), @('이랑','랑')
+    )
+    $rule = $null
+    foreach ($r in $rules) { if ($j -ceq $r[0] -or $j -ceq $r[1]) { $rule = $r; break } }
+    if ($null -eq $rule) { return $t + $j }
+    $rieulRule = ($rule[0] -ceq '으로')
+
+    # 판단할 부분: 따옴표면 안쪽 우선, 괄호면 앞말 우선, 아니면 낱말 전체
+    $seg = $t
+    $pre = $t.Substring(0, $t.Length - 1)
+    $last = [string]$t[$t.Length - 1]
+    $quote = $false
+    $opens = ''
+    $ldq = [string][char]0x201C; $rdq = [string][char]0x201D; $lsq = [string][char]0x2018; $rsq = [string][char]0x2019
+    if ($last -ceq '"' -or $last -ceq $rdq) { $quote = $true; $opens = '"' + $ldq }
+    elseif ($last -ceq "'" -or $last -ceq $rsq) { $quote = $true; $opens = "'" + $lsq }
+    elseif ($last -ceq '」') { $quote = $true; $opens = '「' }
+    elseif ($last -ceq '』') { $quote = $true; $opens = '『' }
+    elseif ($last -ceq '〉') { $quote = $true; $opens = '〈' }
+    elseif ($last -ceq '>') { $quote = $true; $opens = '<' }
+    elseif ($last -ceq '》') { $quote = $true; $opens = '《' }
+    elseif ($last -ceq ')' -or $last -ceq '）') { $opens = '(（' }
+    elseif ($last -ceq ']' -or $last -ceq '］') { $opens = '[［' }
+    elseif ($last -ceq '}' -or $last -ceq '｝') { $opens = '{｛' }
+    elseif ($last -ceq '】') { $opens = '【' }
+    elseif ($last -ceq '〕') { $opens = '〔' }
+    if ($opens.Length -gt 0) {
+        $idx = -1
+        foreach ($o in $opens.ToCharArray()) { $k = $pre.LastIndexOf($o); if ($k -gt $idx) { $idx = $k } }
+        if ($idx -ge 0) {
+            $in = $pre.Substring($idx + 1).Trim()
+            $bf = $pre.Substring(0, $idx).Trim()
+            if ($quote) {
+                if ($in.Length -gt 0) { $seg = $in } elseif ($bf.Length -gt 0) { $seg = $bf }
+            } else {
+                if ($bf.Length -gt 0) { $seg = $bf } elseif ($in.Length -gt 0) { $seg = $in }
+            }
+        }
+    }
+
+    $has = $false
+    $rieul = $false
+    $c = $seg[$seg.Length - 1]
+    $code = [int]$c
+    if ($code -ge 0xAC00 -and $code -le 0xD7A3) {
+        $jong = ($code - 0xAC00) % 28
+        $has = ($jong -ne 0)
+        $rieul = ($jong -eq 8)
+    } elseif ($code -ge 0x30 -and $code -le 0x39) {
+        $has = '013678'.Contains([string]$c)
+        $rieul = '178'.Contains([string]$c)
+    } elseif (($code -ge 0x41 -and $code -le 0x5A) -or ($code -ge 0x61 -and $code -le 0x7A)) {
+        $tail = ''
+        if ($seg -cmatch '([A-Za-z]+)$') { $tail = $Matches[1] }
+        if ($tail.Length -ge 2 -and $tail -ceq $tail.ToUpper()) {
+            # 대문자 약어(JDK·SQL·API)는 알파벳 이름으로 읽음
+            $has = 'LMNR'.Contains([string]$c)
+            $rieul = 'LR'.Contains([string]$c)
+        } else {
+            $lc = $seg.ToLower()
+            $ch = [string]$lc[$lc.Length - 1]
+            if ($ch -eq 'e' -and $lc.Length -ge 2 -and 'lmn'.Contains([string]$lc[$lc.Length - 2])) { $ch = [string]$lc[$lc.Length - 2] }
+            $has = 'lmnbckpt'.Contains($ch)
+            $rieul = ($ch -eq 'l')
+        }
+    }
+    if ($has -and -not ($rieulRule -and $rieul)) { return $t + $rule[0] }
+    return $t + $rule[1]
+}
+
 # 하위 스크립트의 배너 구분선 — 단독 실행이면 "=====", 마스터 안(-Nested)이면 출력하지 않음
 function Write-Dt2Rule {
     param([string]$Color = 'DarkCyan')

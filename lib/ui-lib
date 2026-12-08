@@ -50,6 +50,120 @@ normalize_tty() {
     fi
 }
 
+# ── 설치 중 키 되비추기 끄기 ────────────────────────────────────────────────
+# 터미널은 프로그램이 입력을 읽지 않을 때도 누른 키를 화면에 되비춥니다(방향키는 "^[[C" 처럼 찍힘).
+# 설치 기록 실행기(_devtools2 의 _run-logged.sh)는 설치를 가상 터미널 안에서 실행하면서 되비추기를 끄고 DT2_TTY_QUIET=1 을 넘깁니다
+# — 설치가 끝나면 그 가상 터미널이 사라지므로 되돌릴 필요가 없습니다(사용자의 진짜 터미널은 건드리지 않음).
+# 질문 함수(prompt_read·prompt_password)는 이 상태에서 아래 두 함수로:
+#   ● 묻기 직전에 그동안 미리 눌린 키를 버립니다 — 그대로 두면 다음 질문의 답으로 읽혀 질문이 저절로 넘어갈 수 있습니다.
+#   ● 답을 받는 동안만 되비추기를 켜고, 받은 뒤 다시 끕니다.
+dt2_tty_quiet() { [ "${DT2_TTY_QUIET:-0}" = 1 ]; }
+dt2_tty_flush_input() {
+    dt2_tty_quiet || return 0
+    local _junk
+    # -N 은 터미널을 줄 단위가 아닌 입력으로 바꿔 읽으므로 Enter 없이 눌린 키도 읽혀 버려집니다(0.02초 동안 들어온 만큼)
+    { IFS= read -r -s -t 0.02 -N 65536 _junk </dev/tty; } 2>/dev/null || true
+    return 0
+}
+dt2_tty_requiet() {
+    dt2_tty_quiet || return 0
+    { stty -echo </dev/tty; } 2>/dev/null || true
+    return 0
+}
+
+# ── 조사 고르기 ──────────────────────────────────────────────────────────────
+# 사용법: dt2_josa <낱말> <조사>  → 낱말 + 알맞은 조사를 출력
+#   예: "$(dt2_josa Orca 을)" → "Orca를", "$(dt2_josa 총괄 로)" → "총괄로", "$(dt2_josa "포트 8080" 이)" → "포트 8080이"
+#   메시지의 "Orca을(를)" 처럼 두 조사를 함께 쓰지 않게 한다. 값이 바뀌는 변수 뒤의 조사는 고정으로 쓰지 말고 이 함수로.
+# 규칙은 s2-util S2StringUtil.appendJosa 와 같다(영문만 다름 — 아래):
+#   ● 조사는 짝 중 하나만 주면 된다(을·를 어느 쪽이든). 예전 짝 표기(을를·이가·은는)도 받는다.
+#     을/를 · 이/가 · 은/는 · 과/와 · 으로/로 · 이나/나 · 이란/란 · 아/야 · 이어/여 · 이에/예 · 이며/며 · 이든/든 · 이라/라 · 이랑/랑
+#     목록에 없는 조사(에·의·도·만 등)는 그대로 붙인다.
+#   ● 으로/로: 받침이 ㄹ 이면 "로"(총괄로, 1·7·8 → 로).
+#   ● 따옴표('…' "…" 「」 『』 〈〉 <> 《》)로 끝나면 따옴표 안 마지막 글자로 판단한다('devers'로).
+#   ● 괄호(() [] {} 【】 〔〕)로 끝나면 괄호 앞 낱말로 판단한다(권한(sudo)을). 괄호 앞이 비었으면 괄호 안으로.
+#   ● 한글은 받침으로 정확히, 숫자는 한국어 읽기(0 영·1 일·3 삼·6 육·7 칠·8 팔 은 받침 있음)로.
+#   ● 영문은 한국어로 읽은 소리로 어림한다(s2-util 은 "을(를)" 처럼 둘 다 적지만 설치 메시지에는 영문 도구 이름이 많아 이쪽을 씀):
+#     끝 글자 l·m·n·b·c·k·p·t 면 받침 있음(l 은 ㄹ 받침), 그 밖(모음·d·s·x 등)은 없음.
+#     끝이 e 이고 그 앞이 l·m·n 이면 그 앞 글자로(rclone을, Gradle로, Sublime을).
+#     끝이 대문자 약어(두 글자 이상)면 알파벳 이름으로 — L·M·N·R 만 받침(JDK가, SQL을, URL로, VM을).
+#   ● 그 밖의 기호로 끝나면 받침 없는 쪽을 쓴다.
+dt2_josa() {
+    local LC_ALL=C.UTF-8
+    local _w="$1" _j="${2:-}" _t _pre _c _seg _o _x _idx=-1 _opens="" _quote=false
+    _t="${_w#"${_w%%[![:space:]]*}"}"; _t="${_t%"${_t##*[![:space:]]}"}"
+    if [ -z "$_t" ] || [ -z "$_j" ]; then printf '%s' "$_w"; return 0; fi
+
+    case "$_j" in 을를) _j=을 ;; 이가) _j=이 ;; 은는) _j=은 ;; 과와|와과) _j=과 ;; 으로로) _j=으로 ;; esac
+    local _b="" _n="" _rieul_rule=false
+    case "$_j" in
+        을|를) _b=을 _n=를 ;;      이|가) _b=이 _n=가 ;;      은|는) _b=은 _n=는 ;;
+        과|와) _b=과 _n=와 ;;      으로|로) _b=으로 _n=로 _rieul_rule=true ;;
+        이나|나) _b=이나 _n=나 ;;  이란|란) _b=이란 _n=란 ;;  아|야) _b=아 _n=야 ;;
+        이어|여) _b=이어 _n=여 ;;  이에|예) _b=이에 _n=예 ;;  이며|며) _b=이며 _n=며 ;;
+        이든|든) _b=이든 _n=든 ;;  이라|라) _b=이라 _n=라 ;;  이랑|랑) _b=이랑 _n=랑 ;;
+        *) printf '%s%s' "$_t" "$_j"; return 0 ;;
+    esac
+
+    # 판단할 부분(_seg): 따옴표면 안쪽 우선, 괄호면 앞말 우선, 아니면 낱말 전체
+    _seg="$_t"
+    _pre="${_t%?}"
+    # shellcheck disable=SC1112  # 한글 문서용 둥근 따옴표(“” ‘’)를 일부러 비교함(오타 아님)
+    case "${_t: -1}" in
+        '"'|'”') _quote=true _opens='"“' ;;  "'"|'’') _quote=true _opens="'‘" ;;
+        '」') _quote=true _opens='「' ;;  '』') _quote=true _opens='『' ;;  '〉') _quote=true _opens='〈' ;;
+        '>') _quote=true _opens='<' ;;    '》') _quote=true _opens='《' ;;
+        ')'|'）') _opens='(（' ;;  ']'|'］') _opens='[［' ;;  '}'|'｝') _opens='{｛' ;;
+        '】') _opens='【' ;;  '〕') _opens='〔' ;;
+    esac
+    if [ -n "$_opens" ]; then
+        local _i
+        for (( _i=0; _i<${#_opens}; _i++ )); do
+            _o="${_opens:_i:1}"
+            _x="${_pre%"$_o"*}"
+            [ "$_x" != "$_pre" ] && [ "${#_x}" -gt "$_idx" ] && _idx=${#_x}
+        done
+        if [ "$_idx" -ge 0 ]; then
+            local _in="${_pre:_idx+1}" _bf="${_pre:0:_idx}"
+            _in="${_in#"${_in%%[![:space:]]*}"}"; _in="${_in%"${_in##*[![:space:]]}"}"
+            _bf="${_bf#"${_bf%%[![:space:]]*}"}"; _bf="${_bf%"${_bf##*[![:space:]]}"}"
+            if [ "$_quote" = true ]; then
+                if [ -n "$_in" ]; then _seg="$_in"; elif [ -n "$_bf" ]; then _seg="$_bf"; fi
+            else
+                if [ -n "$_bf" ]; then _seg="$_bf"; elif [ -n "$_in" ]; then _seg="$_in"; fi
+            fi
+        fi
+    fi
+
+    local _has=false _rieul=false _code _jong
+    _c="${_seg: -1}"
+    # 한글 범위는 정규식([가-힣])이 아니라 코드 값으로 본다 — C.UTF-8 에서는 범위 정규식이 "Invalid collation character" 로 실패함
+    _code=$(printf '%d' "'$_c" 2>/dev/null) || _code=0
+    if [ "$_code" -ge 44032 ] && [ "$_code" -le 55203 ]; then   # U+AC00 ~ U+D7A3
+        _jong=$(( (_code - 44032) % 28 ))
+        [ "$_jong" -ne 0 ] && _has=true
+        [ "$_jong" -eq 8 ] && _rieul=true
+    elif [ "$_code" -ge 48 ] && [ "$_code" -le 57 ]; then       # 0 ~ 9
+        case "$_c" in 0|3|6) _has=true ;; 1|7|8) _has=true _rieul=true ;; esac
+    elif { [ "$_code" -ge 65 ] && [ "$_code" -le 90 ]; } || { [ "$_code" -ge 97 ] && [ "$_code" -le 122 ]; }; then   # A~Z a~z
+        local _lc="${_seg,,}" _tail="${_seg##*[!A-Za-z]}"
+        if [ "${#_tail}" -ge 2 ] && [ "$_tail" = "${_tail^^}" ]; then
+            # 대문자 약어(JDK·SQL·API)는 알파벳 이름으로 읽는다 — 엘·엠·엔·알 만 받침(엘·알 은 ㄹ)
+            case "$_c" in L|R) _has=true _rieul=true ;; M|N) _has=true ;; esac
+        else
+            _c="${_lc: -1}"
+            [ "$_c" = e ] && [ "${#_lc}" -ge 2 ] && case "${_lc: -2:1}" in l|m|n) _c="${_lc: -2:1}" ;; esac
+            case "$_c" in l) _has=true _rieul=true ;; m|n|b|c|k|p|t) _has=true ;; esac
+        fi
+    fi
+
+    if [ "$_has" = true ] && ! { [ "$_rieul_rule" = true ] && [ "$_rieul" = true ]; }; then
+        printf '%s%s' "$_t" "$_b"
+    else
+        printf '%s%s' "$_t" "$_n"
+    fi
+}
+
 # ── 프롬프트 / 질문 헬퍼 ──────────────────────────────────────────────
 # 비대화형 판정: DT2_NONINTERACTIVE=1 이거나, 질문을 읽을 터미널이 없을 때 참(0)
 # ⚠️ "A || B && C" 는 bash 에서 "(A || B) && C" 로 평가되어 DT2_NONINTERACTIVE=1 이 터미널에서
@@ -81,11 +195,14 @@ prompt_read() {
         return 0
     fi
     stty sane 2>/dev/null || true
+    dt2_tty_flush_input   # 설치 중(DT2_TTY_QUIET) 미리 눌린 키가 답으로 읽히지 않게 버림
+    { stty echo </dev/tty; } 2>/dev/null || true
     prompt_input "$@"
     # shellcheck disable=SC2229  # 변수 이름을 받아 그 변수에 읽음 (의도한 동작)
     IFS= read -r "$_pr_var" </dev/tty || true
     dt2_clean_input "$_pr_var"
     stty sane 2>/dev/null || true
+    dt2_tty_requiet       # 설치 중이면 답을 받은 뒤 다시 되비추기 끔
     echo ""
 }
 
@@ -232,6 +349,8 @@ prompt_password() {
         return 1
     fi
     normalize_tty
+    dt2_tty_flush_input   # 설치 중(DT2_TTY_QUIET) 미리 눌린 키가 비밀번호에 섞이지 않게 버림
+    dt2_tty_requiet       # normalize_tty 가 켠 되비추기를 설치 중이면 다시 끔(비밀번호는 read -s 라 어차피 안 보임)
 
     while true; do
         printf "${_C_YELLOW}${_C_BOLD}%s${_C_RESET} " "$_msg"

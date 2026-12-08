@@ -346,6 +346,42 @@ if [ "${DT2_TEST_NETWORK:-0}" = 1 ]; then
     check "GitHub 릴리스에서 받아 SHA-256 확인 후 실행됨" 'grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+" <<<"$(tail -1 <<<"$out")"' "$out"
 fi
 
+echo "▶ 7. 조사 고르기(dt2_josa — s2-util appendJosa 와 같은 규칙, 영문은 읽은 소리로 어림)"
+# C 로케일에서 불러도(설치 Step 0 은 한국어 로케일 전) 같은 결과여야 함
+out=$(LC_ALL=C bash -c "source '$ROOT/lib/ui-lib'
+for p in 'Orca|을' 'rclone|을를' 'Gradle|로' '총괄|로' '집|로' '포트 8080|이' '1|로' '3|로' \"'devers'|로\" '권한(sudo)|을' '[공지사항]|이' '‘수박’|을' '/var/opt/_devtools2|이' '책|와' '밥|이랑' '서울|에' '  Neovim  |을' 'JDK|가' 'SQL|로'; do
+    printf '%s,' \"\$(dt2_josa \"\${p%|*}\" \"\${p##*|}\")\"
+done" 2>&1)
+want="Orca를,rclone을,Gradle로,총괄로,집으로,포트 8080이,1로,3으로,'devers'로,권한(sudo)을,[공지사항]이,‘수박’을,/var/opt/_devtools2가,책과,밥이랑,서울에,Neovim을,JDK가,SQL로,"
+check "dt2_josa 결과" '[ "$out" = "$want" ]' "결과: $out"$'\n'"기대: $want"
+
+echo "▶ 7-1. 설치 중 키 되비추기 끄기(DT2_TTY_QUIET) — 미리 누른 키가 답에 섞이지 않음"
+if command -v python3 >/dev/null 2>&1; then
+    out=$(ROOT="$ROOT" timeout 20 python3 -I - <<'PY' 2>&1
+import os, pty, time, select
+cmd = 'export DT2_TTY_QUIET=1; stty -echo; source "$ROOT/lib/ui-lib"; sleep 0.6; prompt_text v "질문"; echo "[v=$v]"'
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp('bash', ['bash', '-c', cmd])
+out = b''
+def pump(t):
+    global out
+    end = time.time() + t
+    while time.time() < end:
+        if select.select([fd], [], [], 0.05)[0]:
+            try: out += os.read(fd, 4096)
+            except OSError: return
+time.sleep(0.1); os.write(fd, b'\x1b[Czz')
+pump(1.0); os.write(fd, b'hello\r'); pump(1.0)
+os.waitpid(pid, 0)
+print(out.decode('utf-8', 'replace').replace('\x1b', '^['))
+PY
+)
+    check "미리 누른 키 버림·화면에 안 찍힘" '[[ "$out" == *"[v=hello]"* && "$out" != *"zz"* && "$out" != *"^[[C"* ]]' "$out"
+else
+    echo "  SKIP  python3 없음"
+fi
+
 echo ""
 echo "결과: 통과 $PASS, 실패 $FAIL"
 [ "$FAIL" -eq 0 ]

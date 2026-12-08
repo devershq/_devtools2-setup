@@ -761,7 +761,7 @@ if ($registeredDistros -contains $wslName) {
     if ($hasDefaultUser) {
         Write-Success "이미 있는 WSL 배포판을 그대로 사용합니다: $wslName"
         # 새로 설치하는 방법은 한 줄로만 알린다(지우면 배포판 안의 파일이 모두 사라지므로 명령을 직접 실행하게 함)
-        Write-Info "새로 설치하려면 'wsl --unregister $wslName' 로 지운 뒤 다시 실행하세요 (배포판 안의 파일·설정이 모두 지워짐)."
+        Write-Info "새로 설치하려면 $(Get-Dt2Josa "'wsl --unregister $wslName'" '로') 지운 뒤 다시 실행하세요 (배포판 안의 파일·설정이 모두 지워짐)."
     } elseif (-not $confReadOk) {
         Write-Fail "기존 배포판 '$wslName'의 상태(/etc/wsl.conf)를 확인하지 못했습니다(WSL 일시 오류일 수 있음)."
         Write-Warn "데이터 보호를 위해 배포판을 삭제하지 않고 중단합니다. 잠시 후 다시 실행하거나 아래 명령으로 상태를 확인해 주세요:"
@@ -770,9 +770,9 @@ if ($registeredDistros -contains $wslName) {
         Pause-Script
         Exit-WslSetup 1
     } else {
-        Write-Warn "기존 배포판 '$wslName'가 등록되어 있으나, 이전 실행 중단으로 인해 사용자 계정 및 환경 설정(Step 3-5)이 완료되지 않았습니다."
+        Write-Warn "기존 배포판 $(Get-Dt2Josa "'$wslName'" '가') 등록되어 있으나, 이전 실행 중단으로 인해 사용자 계정 및 환경 설정(Step 3-5)이 완료되지 않았습니다."
         Write-Warn "초기화(unregister)하면 이 배포판 안의 모든 파일이 영구적으로 삭제됩니다."
-        if (Prompt-Confirm "미완성 배포판 '$wslName'를 삭제하고 새로 설치하시겠습니까?" "N") {
+        if (Prompt-Confirm "미완성 배포판 $(Get-Dt2Josa "'$wslName'" '를') 삭제하고 새로 설치하시겠습니까?" "N") {
             Write-Info "미완성 배포판을 초기화(unregister)하고 설치를 다시 시작합니다..."
             wsl.exe --unregister $wslName 2>$null
             if ($LASTEXITCODE -ne 0) {
@@ -896,7 +896,7 @@ function Install-NewDevtools2Distro {
         Write-Host ""
         $useExisting = Prompt-Confirm "기존 가상 디스크를 '$wslName' 배포판으로 즉시 재등록하여 사용하시겠습니까?" "Y"
         if ($useExisting) {
-            Write-Info "기존 가상 디스크를 '$wslName'으로 등록 중..."
+            Write-Info "기존 가상 디스크를 $(Get-Dt2Josa "'$wslName'" '으로') 등록 중..."
             # ⚠️ "wsl --import ... --vhd" 는 vhdx 를 설치 위치로 "복사"하므로, 원본이 이미 설치 위치
             #    ($wslInstallPath\ext4.vhdx)에 있으면 같은 경로로 복사하려다 실패합니다.
             #    이미 있는 가상 디스크를 그 자리에서 등록하는 명령은 --import-in-place 입니다.

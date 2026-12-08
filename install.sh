@@ -88,7 +88,7 @@ _load_libs() {
     fi
     for _f in ui-lib bw-lib; do
         if [ -n "$_here" ] && [ -f "$_here/lib/$_f" ]; then
-            cp "$_here/lib/$_f" "$WORK/$_f" || _die "$_here/lib/$_f 를 복사하지 못했습니다."
+            cp "$_here/lib/$_f" "$WORK/$_f" || _die "복사하지 못했습니다: $_here/lib/$_f"
             continue
         fi
         if [ "$_ref" = "$SETUP_REF" ]; then
@@ -368,26 +368,26 @@ _sync_repo() {
             || ! git -C "$DT2_DIR" diff --staged --quiet --ignore-submodules=dirty 2>/dev/null; then
             print_warn "$DT2_DIR 에 커밋하지 않은 변경이 있어 최신으로 맞추지 않고 그대로 진행합니다."
         elif [ "$_branch" != main ]; then
-            print_warn "$DT2_DIR 이 main 이 아닌 '${_branch:-분리된 HEAD}' 에 있어 최신으로 맞추지 않고 그대로 진행합니다."
+            print_warn "$(dt2_josa "$DT2_DIR" 이) main 이 아닌 '${_branch:-분리된 HEAD}' 에 있어 최신으로 맞추지 않고 그대로 진행합니다."
         elif _git -C "$DT2_DIR" fetch --quiet origin && git -C "$DT2_DIR" merge --ff-only --quiet origin/main; then
-            print_done "$DT2_DIR 을 최신으로 맞췄습니다: $(git -C "$DT2_DIR" rev-parse --short HEAD)"
+            print_done "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞췄습니다: $(git -C "$DT2_DIR" rev-parse --short HEAD)"
         else
-            print_warn "$DT2_DIR 을 최신으로 맞추지 못했습니다 (받기 실패 또는 로컬 커밋이 갈라짐). 기존 버전으로 진행합니다."
+            print_warn "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞추지 못했습니다 (받기 실패 또는 로컬 커밋이 갈라짐). 기존 버전으로 진행합니다."
         fi
         _git -C "$DT2_DIR" submodule update --init --recursive --quiet \
             || print_warn "submodule 을 맞추지 못했습니다."
         return 0
     fi
     if [ "$(id -u)" -ne 0 ]; then
-        dt2_sudo_auth "$DT2_DIR 을 만들려면" || _die "$DT2_DIR 을 만들려면 sudo 권한이 필요합니다."
+        dt2_sudo_auth "$(dt2_josa "$DT2_DIR" 을) 만들려면" || _die "$(dt2_josa "$DT2_DIR" 을) 만들려면 sudo 권한이 필요합니다."
     fi
     if [ -e "$DT2_DIR" ] && [ -n "$(ls -A "$DT2_DIR" 2>/dev/null)" ]; then
         local _bak
         _bak="${DT2_DIR}.bak.$(date +%Y%m%d%H%M%S)"
-        print_warn "Git 저장소가 아닌 $DT2_DIR 을 $_bak 로 옮깁니다."
-        _sudo mv "$DT2_DIR" "$_bak" || _die "$DT2_DIR 을 옮기지 못했습니다."
+        print_warn "Git 저장소가 아닌 $(dt2_josa "$DT2_DIR" 을) $(dt2_josa "$_bak" 로) 옮깁니다."
+        _sudo mv "$DT2_DIR" "$_bak" || _die "$(dt2_josa "$DT2_DIR" 을) 옮기지 못했습니다."
     fi
-    _sudo install -d -o "$(id -un)" -g "$(id -gn)" "$DT2_DIR" || _die "$DT2_DIR 을 만들지 못했습니다."
+    _sudo install -d -o "$(id -un)" -g "$(id -gn)" "$DT2_DIR" || _die "$(dt2_josa "$DT2_DIR" 을) 만들지 못했습니다."
     print_info "_devtools2 저장소를 받습니다..."
     # --quiet 를 쓰지 않음: 터미널이면 git 이 받는 진행률(Receiving objects: 45%)을 보여 줌(터미널이 아니면 git 이 스스로 생략)
     _git clone --recurse-submodules "$DT2_REPO_URL" "$DT2_DIR" \
@@ -412,7 +412,7 @@ _hand_off_account() {
 _run_ai_setup() {
     local _dev="$DT2_DIR/scripts/linux/dev-env" _f
     for _f in tool.setup-agents.sh tool.setup-agent-notes.sh; do
-        [ -f "$_dev/$_f" ] || _die "$_dev/$_f 이 없습니다 (저장소가 예전 버전인지 확인하세요)."
+        [ -f "$_dev/$_f" ] || _die "$(dt2_josa "$_dev/$_f" 이) 없습니다 (저장소가 예전 버전인지 확인하세요)."
     done
     DEVTOOLS2="$DT2_DIR" bash "$_dev/tool.setup-agents.sh" || print_warn "AI 에이전트 CLI 단계에서 오류가 있었습니다. 계속합니다."
     DEVTOOLS2="$DT2_DIR" bash "$_dev/tool.setup-agent-notes.sh" --now || _die "AI 공통 설정(agent-notes)에 실패했습니다."
@@ -457,7 +457,7 @@ main() {
     _sync_repo
 
     local _setup="$DT2_DIR/scripts/linux/setup-devtools2.sh"
-    [ -f "$_setup" ] || _die "$_setup 이 없습니다."
+    [ -f "$_setup" ] || _die "$(dt2_josa "$_setup" 이) 없습니다."
     _cleanup
     trap - EXIT INT TERM HUP
     _hand_off_account
