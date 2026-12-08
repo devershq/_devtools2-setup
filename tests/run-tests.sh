@@ -309,6 +309,14 @@ mkdir -p "$T/plain" && echo keep >"$T/plain/f"
 out=$(run "KEEP=n; BW_GH_USER=u; BW_GH_PAT=p; DT2_DIR='$T/plain'; DT2_REPO_URL='$src'; _sync_repo")
 check "Git 저장소가 아닌 폴더는 .bak 으로 옮기고 clone" '[ -d "$T/plain/.git" ] && ls -d "$T"/plain.bak.* >/dev/null 2>&1' "$out"
 
+# 로그인에 쓴 임시 bw 를 설치 위치로 옮겨 3.install-cli-tools.sh 가 다시 받지 않게(실행 파일만, 이미 있으면 그대로)
+mkdir -p "$T/w1/bin" "$T/bwdir" && printf '#!/bin/sh\necho 2026.1.0\n' >"$T/w1/bin/bw" && chmod 700 "$T/w1/bin/bw" && mkdir -p "$T/w1/bw-data"
+out=$(run "WORK='$T/w1'; DT2_DIR='$T/bwdir'; _keep_bw_cli")
+check "받아 둔 bw 를 modules/bitwarden 으로 옮김(로그인 정보는 안 옮김)" '[ -x "$T/bwdir/modules/bitwarden/bw" ] && [ ! -e "$T/bwdir/modules/bitwarden/bw-data" ]' "$out"
+echo old >"$T/bwdir/modules/bitwarden/bw"
+out=$(run "WORK='$T/w1'; DT2_DIR='$T/bwdir'; _keep_bw_cli")
+check "이미 설치된 bw 는 덮어쓰지 않음" '[ "$(cat "$T/bwdir/modules/bitwarden/bw")" = old ]' "$out"
+
 echo "▶ 4-1. 클립보드 복사 (copy_to_clipboard)"
 # X11 세션처럼 wl-copy 는 깔려 있지만 실패하는 경우 — 실패를 성공으로 보지 않고 xclip 으로 넘어가야 합니다
 mkdir -p "$T/clipbin"

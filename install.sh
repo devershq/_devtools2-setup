@@ -61,6 +61,19 @@ _make_work_dir() {
     chmod 700 "$WORK"
 }
 
+# ── 받아 둔 Bitwarden CLI 를 저장소의 설치 위치로 옮기기 (저장소를 받은 뒤, 임시 폴더를 지우기 전) ──
+# 로그인에 쓰려고 임시 폴더에 받은 bw(SHA-256 확인한 최신판)를 modules/bitwarden/bw 로 옮겨, 3.install-cli-tools.sh 가
+# 같은 파일을 다시 받지 않고 "이미 최신"으로 넘어가게 합니다(예전에는 새 PC 에서 두 번 받았음).
+#   ● 실행 파일만 옮깁니다 — 로그인 정보(bw-data)는 임시 폴더에 남아 _cleanup 이 지움(일회성 계정도 안전).
+#   ● 이미 설치돼 있으면(_prepare_bw 가 그것을 썼음) 건드리지 않고, 옮기지 못하면(폴더 권한 등) 조용히 넘어감 — 설치 단계가 받음.
+_keep_bw_cli() {
+    [ -n "$WORK" ] && [ -x "$WORK/bin/bw" ] && [ -d "$DT2_DIR" ] || return 0
+    [ -e "$DT2_DIR/modules/bitwarden/bw" ] && return 0
+    mkdir -p "$DT2_DIR/modules/bitwarden" 2>/dev/null && cp "$WORK/bin/bw" "$DT2_DIR/modules/bitwarden/bw" 2>/dev/null \
+        && chmod 750 "$DT2_DIR/modules/bitwarden/bw" 2>/dev/null || rm -f "$DT2_DIR/modules/bitwarden/bw" 2>/dev/null
+    return 0
+}
+
 # ── 정리: 일회성 설치면 Bitwarden 로그아웃, PAT·세션 변수와 임시 폴더 삭제 (여러 번 불러도 됨) ──
 _cleanup() {
     if [ "$KEEP" = n ] && [ -n "$WORK" ] && [ -d "$WORK/bw-data" ] && command -v bw >/dev/null 2>&1; then
@@ -455,6 +468,7 @@ main() {
     _ask_keep_account
     _prepare_account
     _sync_repo
+    _keep_bw_cli
 
     local _setup="$DT2_DIR/scripts/linux/setup-devtools2.sh"
     [ -f "$_setup" ] || _die "$(dt2_josa "$_setup" 이) 없습니다."
