@@ -287,9 +287,8 @@ _prepare_bw() {
     # 여기서는 릴리스 목록에서 받을 파일만 찾음 — 받는 동안의 안내·막대는 아래 download_with_progress 가 찍음(같은 문구가 두 번 나오지 않게)
     print_info "Bitwarden CLI 최신 버전을 확인합니다..."
     # GITHUB_TOKEN 이 있으면(CI 등) API 호출 한도를 넉넉하게 씀
-    local _auth=()
-    [ -n "${GITHUB_TOKEN:-}" ] && _auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-    _info=$(curl -fsSL --max-time 30 "${_auth[@]}" "https://api.github.com/repos/bitwarden/clients/releases?per_page=50" | python3 -c '
+    #   토큰은 -H 인수가 아니라 curl 설정 입력(-K)으로 넘김 — 인수는 같은 PC 의 다른 사용자도 ps 로 봄(printf 는 셸 내장)
+    _info=$(curl -fsSL --max-time 30 -K <([ -z "${GITHUB_TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN") "https://api.github.com/repos/bitwarden/clients/releases?per_page=50" | python3 -c '
 import json, sys
 suffix = sys.argv[1]
 for r in json.load(sys.stdin):
