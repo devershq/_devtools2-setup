@@ -373,7 +373,14 @@ _git() {
 # 없으면: 폴더를 만들어 현재 사용자 소유로 두고 clone (Git 저장소가 아닌 폴더는 .bak.<시각> 으로 옮김)
 _sync_repo() {
     if [ -d "$DT2_DIR/.git" ]; then
-        local _branch
+        local _branch _owner
+        # 같은 PC 의 다른 리눅스 사용자가 설치한 저장소(devers 그룹 공유)면 git 이 "dubious ownership"으로 거부하고
+        # 쓰기 권한도 주인에게만 있으므로 받지 않습니다. 예전에는 diff 가 그 거부로 실패해 "커밋하지 않은 변경"이라고 잘못 안내했습니다.
+        if [ ! -O "$DT2_DIR" ]; then
+            _owner=$(stat -c %U "$DT2_DIR" 2>/dev/null || echo '?')
+            print_info "$(dt2_josa "$DT2_DIR" 은) 다른 사용자($_owner)의 저장소라 최신으로 맞추지 않고 그대로 진행합니다 (업데이트는 $_owner 사용자가 설치를 다시 실행)."
+            return 0
+        fi
         _branch=$(git -C "$DT2_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
         # submodule(setup/) 안의 작업 트리 변화(설치 Step 0 의 chmod 등)는 무시합니다 — submodule 은 아래 update 가 맞춥니다.
         if ! git -C "$DT2_DIR" diff --quiet --ignore-submodules=dirty 2>/dev/null \
