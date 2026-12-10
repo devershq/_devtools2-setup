@@ -65,6 +65,14 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 
 # 관리자 권한이 없는 경우에만 UAC 권한 승격 재실행 (이미 관리자 모드이면 이 블록 건너뜀)
 if (-not $isAdmin) {
+    # 승격 창은 이 창의 환경 변수를 물려받지 않으므로, 사용자가 지정한 계정 사용 방식(DT2_KEEP_ACCOUNT — 맨 위 설명)을
+    # 다시 실행할 명령 앞에 넣어 넘깁니다(예전에는 승격 뒤 값이 사라져 일회성(n)으로 지정해도 다시 물었음).
+    # 명령 문자열에 들어가므로 y/n 한 글자로만 받습니다(따옴표 등이 끼어들지 않게).
+    $envPrefix = ''
+    if ($env:DT2_KEEP_ACCOUNT -match '^[YyNn]') {
+        $envPrefix = "`$env:DT2_KEEP_ACCOUNT='$($env:DT2_KEEP_ACCOUNT.Substring(0, 1).ToLower())'; "
+    }
+
     # PowerShell 7(pwsh) UAC 승격 가능 여부 판단:
     # - Microsoft Store 설치 경로(WindowsApps)는 Start-Process -Verb RunAs 가 차단됩니다.
     # - winget 직접 설치(C:\Program Files\PowerShell\)는 UAC 승격이 정상 동작합니다.
@@ -104,7 +112,7 @@ if (-not $isAdmin) {
         # 따라서 평문 -Command 명령줄을 전달하며, UAC 승격 실패 시 명확한 수동 안내를 제공합니다.
         Write-Warn "관리자 권한이 필요합니다. UAC 승격 후 설치를 계속합니다..."
         # 같은 커밋으로 다시 실행되도록 커밋을 명령 안에서 지정합니다(승격 창은 환경 변수를 물려받지 않음).
-        $onlineCmd = "`$env:DT2_SETUP_REF='$($env:DT2_SETUP_REF)'; irm $SETUP_RAW/install.ps1 | iex"
+        $onlineCmd = "$envPrefix`$env:DT2_SETUP_REF='$($env:DT2_SETUP_REF)'; irm $SETUP_RAW/install.ps1 | iex"
         $psExe = if ($pwshPath -and -not $isStorePwsh) { $pwshPath } else { 'powershell.exe' }
         # ⚠️ conhost.exe로 감싸서 -Verb RunAs 승격 시도 금지 — "액세스 거부"로 실패함(실측).
         #   (목적: WT 자기파괴 방지였음 — 2.setup-windows-terminal.ps1의 WT_SESSION 감지로만 방어 중)
@@ -121,7 +129,7 @@ if (-not $isAdmin) {
         # UTF-8 로 읽어 scriptblock 으로 실행한다(Invoke-Dt2LocalScript 와 같은 방식). 공용 함수·하위 파일은 어차피
         # $SETUP_RAW 에서 받으므로 이렇게 실행해도(PSCommandPath 가 비어 온라인 모드로 동작) 결과가 같다.
         $localPathLit = $PSCommandPath -replace "'", "''"
-        $localCmd = "Set-ExecutionPolicy Bypass -Scope Process -Force; & ([scriptblock]::Create([IO.File]::ReadAllText('$localPathLit', [Text.UTF8Encoding]::new(`$false))))"
+        $localCmd = "${envPrefix}Set-ExecutionPolicy Bypass -Scope Process -Force; & ([scriptblock]::Create([IO.File]::ReadAllText('$localPathLit', [Text.UTF8Encoding]::new(`$false))))"
         if ($isStorePwsh) {
             # Store 버전 pwsh는 -Verb RunAs 차단됨 → 사용자에게 수동 실행 안내
             & $showElevationGuide -CmdToRun $localCmd -Reason "Microsoft Store 설치 PowerShell 은 UAC 자동 권한 승격이 차단됩니다."
@@ -134,7 +142,8 @@ if (-not $isAdmin) {
             #   (목적: WT 자기파괴 방지였음 — 2.setup-windows-terminal.ps1의 WT_SESSION 감지로만 방어 중)
             try {
                 # pwsh 는 NoBOM UTF-8 을 바로 읽으므로 -File, powershell.exe(5.1)는 위 scriptblock 명령으로
-                $elevArgs = if ($pwshPath) { "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" } else { "-NoProfile -ExecutionPolicy Bypass -Command `"$localCmd`"" }
+                #   (넘길 환경 변수가 있으면 -File 로는 넣을 수 없으므로 pwsh 도 scriptblock 명령으로)
+                $elevArgs = if ($pwshPath -and -not $envPrefix) { "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" } else { "-NoProfile -ExecutionPolicy Bypass -Command `"$localCmd`"" }
                 Start-Process $psExe -ArgumentList $elevArgs -Verb RunAs -ErrorAction Stop
                 Exit-Devtools2Setup 0
             } catch {
