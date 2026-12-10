@@ -84,7 +84,7 @@ echo "▶ 2-0. 저장된 계정 확인 (_detect_account — 접근되면 묻지 
 git config --file "$T/home/.gitconfig" credential.helper store
 printf 'https://tester:fake-pat-000@github.com\n' >"$T/home/.git-credentials"
 cred_md5=$(md5sum <"$T/home/.git-credentials")
-NOACC='_check_repo_access() { return 1; }'
+NOACC='_check_repo_access() { ACC_GIT_ERR="remote: Repository not found."; return 1; }'
 OTHER="$NOACC; bw_github_token_check() { echo someone; return 0; }"
 EXPIRED="$NOACC; bw_github_token_check() { return 1; }"
 OFFLINE="$NOACC; bw_github_token_check() { return 2; }"
@@ -94,6 +94,12 @@ out=$(run "$OTHER; _detect_account; echo STATE=\$ACC_STATE LOGIN=\$ACC_LOGIN")
 check "PAT 유효·권한 없음 → other(다른 사람의 계정)" 'grep -q "STATE=other LOGIN=someone" <<<"$out"' "$out"
 out=$(run "$EXPIRED; _detect_account; echo STATE=\$ACC_STATE")
 check "401 → expired(PAT 만료·폐기)" 'grep -q "STATE=expired" <<<"$out"' "$out"
+# ls-remote 가 GitHub 의 답 없이(네트워크) 실패하고 API 는 200 — 다른 사람의 계정으로 판정하지 않음
+NETFAIL="bw_github_token_check() { echo tester; return 0; }"
+out=$(run "_check_repo_access() { ACC_GIT_ERR=\"fatal: Could not resolve host: github.com\"; return 128; }; $NETFAIL; _detect_account; echo STATE=\$ACC_STATE")
+check "PAT 유효·저장소 확인이 네트워크로 실패 → offline(남의 계정 아님)" 'grep -q "STATE=offline" <<<"$out"' "$out"
+out=$(run "n=0; _check_repo_access() { n=\$((n+1)); [ \$n -ge 2 ] && return 0; ACC_GIT_ERR=\"timeout\"; return 124; }; $NETFAIL; _detect_account; echo STATE=\$ACC_STATE")
+check "PAT 유효·저장소 확인이 한 번 일시 실패 → 다시 해 보고 ok" 'grep -q "STATE=ok" <<<"$out"' "$out"
 out=$(run "$OFFLINE; unset DT2_KEEP_ACCOUNT; _ask_keep_account; echo KEEP=\$KEEP")
 check "확인 불가(네트워크) → 진행하지 않고 네트워크 안내" 'grep -q "네트워크" <<<"$out" && ! grep -q "KEEP=" <<<"$out"' "$out"
 out=$(run "$OTHER; unset DT2_KEEP_ACCOUNT; _ask_keep_account; echo KEEP=\$KEEP")
@@ -200,7 +206,7 @@ out=$(run "unset DT2_KEEP_ACCOUNT; _detect_account; echo STATE=\$ACC_STATE")
 check "저장된 계정 없음 → none (기존 y/n 질문으로)" 'grep -q "STATE=none" <<<"$out"' "$out"
 
 echo "▶ 2-0-3. --ai (AI 로 고치기 위한 최소 준비 — 내 계정일 때만)"
-NOACC='_check_repo_access() { return 1; }'
+NOACC='_check_repo_access() { ACC_GIT_ERR="remote: Repository not found."; return 1; }'
 out=$(run "AI_ONLY=1; DT2_KEEP_ACCOUNT=n; _ask_keep_account; echo KEEP=\$KEEP")
 check "--ai + 일회성(n) → 진행하지 않음" 'grep -q "내 계정으로만" <<<"$out" && ! grep -q "KEEP=" <<<"$out"' "$out"
 printf 'https://tester:fake-pat-000@github.com\n' >"$T/home/.git-credentials"; git config --file "$T/home/.gitconfig" credential.helper store

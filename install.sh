@@ -172,7 +172,19 @@ _detect_account() {
     else
         ACC_LOGIN=$(bw_github_token_check "$_pw") || _rc=$?
         case "$_rc" in
-            0) ACC_STATE=other ;;
+            0)
+                # PAT 는 유효(API 200). 저장소 접근 실패가 "권한 없음"인지는 GitHub 가 답했는지로 가립니다 —
+                #   권한이 없으면 GitHub 가 "remote: Repository not found." 같은 remote: 줄로 답하고(실측), 이름 풀이·연결·시간 초과
+                #   같은 네트워크 오류에는 그 줄이 없습니다. 예전에는 ls-remote 가 일시적으로 실패하고 바로 뒤 API 가 성공하면
+                #   "다른 사람의 계정"으로 판정해 DT2_KEEP_ACCOUNT=y 설치를 거부했습니다. 답이 없었으면 한 번 더 해 보고, 그래도 답이 없으면 offline.
+                if ! grep -q '^remote:' <<<"$ACC_GIT_ERR" && _check_repo_access "$ACC_USER" "$_pw"; then
+                    ACC_STATE=ok
+                elif grep -q '^remote:' <<<"$ACC_GIT_ERR"; then
+                    ACC_STATE=other
+                else
+                    ACC_STATE=offline
+                fi
+                ;;
             1) ACC_STATE=expired ;;
             *) ACC_STATE=offline ;;
         esac
@@ -181,11 +193,14 @@ _detect_account() {
 }
 
 # 계정으로 비공개 저장소를 읽을 수 있는지 (메모리 전용 도우미 — 저장·삭제 없음). 시험에서는 이 함수를 바꿔 끼웁니다.
+# 실패 메시지는 ACC_GIT_ERR 에 둡니다(_detect_account 가 GitHub 의 답 "remote: …" 이 있었는지 봄 — 메시지에 PAT 는 없음)
 _check_repo_access() {
-    DT2_GH_USER="$1" DT2_GH_PAT="$2" GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never timeout 30 git \
+    local _rc=0
+    ACC_GIT_ERR=$(DT2_GH_USER="$1" DT2_GH_PAT="$2" GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never timeout 30 git \
         -c credential.helper= \
         -c 'credential.helper=!f() { [ "$1" = get ] || exit 0; printf "username=%s\npassword=%s\n" "$DT2_GH_USER" "$DT2_GH_PAT"; }; f' \
-        ls-remote --heads "$DT2_REPO_URL" >/dev/null 2>&1
+        ls-remote --heads "$DT2_REPO_URL" 2>&1 >/dev/null) || _rc=$?
+    return "$_rc"
 }
 
 # ── 계정 사용 결정 ───────────────────────────────────────────────────────────
