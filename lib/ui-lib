@@ -438,7 +438,10 @@ download_with_progress() {
     printf "   ${_C_CYAN}📥 %s 다운로드 중...${_C_RESET}\n" "$label"
     if command -v curl >/dev/null 2>&1; then
         # 일시적인 네트워크 오류·서버 5xx 는 몇 번 다시 시도하고, 연결이 안 되는 서버에서 오래 멈추지 않게 합니다.
-        curl -# -fSL --retry 3 --retry-delay 2 --connect-timeout 15 \
+        # 연결된 뒤 전송이 멈추면 curl 은 기본으로 끝없이 기다리므로(전체 제한 시간 없음 — 실측: 일부만 보내고 멈춘 서버에서
+        # 설치가 그대로 멈춤) 60초 동안 1KB/s 미만이면 끊고(오류 28 — curl 이 일시적 오류로 보고 --retry 로 다시 받음),
+        # 느린 회선(수십 KB/s)은 끊지 않습니다.
+        curl -# -fSL --retry 3 --retry-delay 2 --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
             -H 'Cache-Control: no-cache, no-store, must-revalidate' \
             -H 'Pragma: no-cache' \
             "$url" -o "$dest" 2>&1 | \
