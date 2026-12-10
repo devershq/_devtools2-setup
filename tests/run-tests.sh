@@ -390,6 +390,29 @@ else
     echo "  SKIP  python3 없음"
 fi
 
+echo "▶ 계정별 PAT 만료 갱신"
+# 기본 PAT 는 유효하고 계정별 PAT(credentials-<계정>)만 만료 → 시작 스크립트가 갱신을 부탁하면 묻지 않고 갱신해야 함
+#   (예전: bw_setup_github_auth 가 기본 PAT 만 보고 "다른 계정 PAT 로 바꾸시겠습니까? [y/N]" — 무인·N 이면 갱신 못 하고 끝남)
+#   네트워크 없이: GitHub 확인·저장소 접근·Bitwarden 은 가짜 함수
+OH="$T/ownerpat"; mkdir -p "$OH/home/.config/git" "$OH/run"
+out=$(HOME="$OH/home" XDG_RUNTIME_DIR="$OH/run" GIT_CONFIG_NOSYSTEM=1 DT2_NONINTERACTIVE=1 bash -c "
+set -u; unset XDG_CONFIG_HOME GITHUB_TOKEN
+source '$ROOT/lib/ui-lib'; source '$ROOT/lib/bw-lib'; source '$ROOT/install.sh'
+git config --global credential.helper store
+printf 'https://me:%s@github.com\n' base_ok > \"\$HOME/.git-credentials\"
+printf 'https://me:%s@github.com\n' owner_old > \"\$HOME/.config/git/credentials-acme\"
+git config --global --add credential.https://github.com/acme.helper ''
+git config --global --add credential.https://github.com/acme.helper \"store --file \\\"\$HOME/.config/git/credentials-acme\\\"\"
+DT2_REPO_URL=https://github.com/acme/r.git
+_check_repo_access() { [ \"\$2\" = owner_new ]; }
+bw_github_token_check() { case \"\$1\" in owner_old) return 1;; *) echo me; return 0;; esac; }
+bw_get_github_account() { BW_GH_USER=me BW_GH_EMAIL=me@x BW_GH_PAT=base_ok BW_GH_ITEM=i BW_GH_OWNER_PATS='acme=owner_new'; }
+bw_setup_gh_auth() { :; }; _prepare_bw() { :; }
+DT2_KEEP_ACCOUNT=y; _detect_account; _ask_keep_account
+( _prepare_account ) >/dev/null 2>&1; echo \"rc=\$? \$(cat \"\$HOME/.config/git/credentials-acme\")\"
+" 2>&1 | tail -n 1)
+check "계정별 PAT 만 만료 → 묻지 않고 갱신" '[ "$out" = "rc=0 https://me:owner_new@github.com" ]' "$out"
+
 echo ""
 echo "결과: 통과 $PASS, 실패 $FAIL"
 [ "$FAIL" -eq 0 ]

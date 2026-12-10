@@ -1280,8 +1280,32 @@ bw_setup_github_auth() {
             _login=$(bw_github_token_check "$_stored_pat") || _tc=$?
         fi
         BW_STORED_GH_PAT=""
+        # 기본 PAT 가 유효해도 계정별 PAT(credentials-<계정> — bw_save_owner_git_credentials)가 만료됐을 수 있습니다.
+        #   그 계정의 저장소(DevTools2 등)는 계정별 PAT 로 접근하므로, 예전에는 시작 스크립트가 "만료"로 판정해 갱신을 부탁해도
+        #   여기서 기본 PAT 만 보고 "다른 계정 PAT 로 바꾸시겠습니까? [y/N]" 을 물어 N(기본값)·무인 실행이면 갱신하지 못하고 끝났습니다.
+        #   만료(401)가 확인된 계정별 PAT 가 있으면 기본 PAT 만료와 똑같이 묻지 않고 갱신합니다(갱신 때 계정별 파일도 다시 씀).
+        local _expired_owner=""
+        if [ "$_tc" -ne 1 ]; then
+            local _of _opat _orc
+            for _of in "${XDG_CONFIG_HOME:-$HOME/.config}/git"/credentials-*; do
+                [ -f "$_of" ] || continue
+                # 파일에서 읽어 변수로만 다룹니다(PAT 를 명령 인수로 넘기지 않음 — bw_github_token_check 는 표준 입력으로 curl 에 넘김)
+                _opat=$(sed -n "s#^https://[^:/@]*:\([^@]*\)@${_host}/*\$#\1#p" "$_of" 2>/dev/null | head -n 1)
+                [ -n "$_opat" ] || continue
+                _orc=0
+                bw_github_token_check "$_opat" >/dev/null || _orc=$?
+                if [ "$_orc" -eq 1 ]; then
+                    _expired_owner="${_of##*/credentials-}"
+                    break
+                fi
+            done
+            _opat=""
+        fi
         if [ "$_tc" -eq 1 ]; then
             echo "⚠️  저장된 GitHub PAT(${BW_STORED_GH_USER})가 만료되었거나 폐기되었습니다. Bitwarden 의 새 PAT 로 갱신합니다."
+            _replace=replace
+        elif [ -n "$_expired_owner" ]; then
+            echo "⚠️  ${_expired_owner} 저장소 전용 PAT(PAT_${_expired_owner})가 만료되었거나 폐기되었습니다. Bitwarden 의 새 PAT 로 갱신합니다."
             _replace=replace
         else
             if [ "$_tc" -eq 0 ]; then
