@@ -392,8 +392,8 @@ prompt_password() {
 
 # ── sudo 인증을 스피너보다 먼저 받기 ─────────────────────────────────────────
 # sudo 명령을 백그라운드로 돌리고 스피너를 띄우면, 비밀번호 질문("[sudo: authenticate] 비밀번호:")이 스피너에
-# 가려지거나 엉켜서 설치가 멈춘 것처럼 보입니다. 설치 초반에는 임시 passwordless sudo 가 있어 묻지 않지만,
-# 그 권한이 회수된 뒤(Sublime Merge·Orca·VS Code 단계 등)에는 비밀번호를 묻습니다.
+# 가려지거나 엉켜서 설치가 멈춘 것처럼 보입니다. 전체 설치 중에는 임시 passwordless sudo 가 Step 5(Sublime Merge·VS Code·
+# 에이전트 CLI·Orca)가 끝난 뒤에야 회수되어 묻지 않지만, 그 도구들을 단독으로(명령 팔레트 등) 실행하면 비밀번호를 묻습니다.
 # 그래서 백그라운드 sudo 앞에서 이 함수로 인증을 먼저 받아 둡니다(이미 인증됐거나 root 면 아무것도 묻지 않음).
 # 비밀번호를 물을 때는 어느 계정의 비밀번호인지 먼저 알립니다 — sudo 기본 문구("[sudo: authenticate] Password:")만으로는
 # 바로 앞 단계에서 다룬 Bitwarden·GitHub·Windows 비밀번호와 헷갈리기 쉽습니다. sudo 비밀번호가 필요한 곳은 모두 이 함수를 거칩니다.
