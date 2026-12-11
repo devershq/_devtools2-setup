@@ -1168,9 +1168,20 @@ function Get-ElevatedRelaunchCommand {
             }
         }
     }
+    # 계정 사용 방식(DT2_KEEP_ACCOUNT=y|n)과 Bitwarden 항목 이름(BW_DEFAULT_PAT_ITEM)도 명령 안에서 다시 지정합니다.
+    #   승격 창은 이 창의 환경 변수를 물려받지 않아, 예전에는 일회성(n)으로 실행해도 승격된 설치가 그 값을 몰라
+    #   GitHub 로그인 연결(PAT 저장)을 기본값 Y 로 물었습니다(install.ps1 맨 앞 승격과 같은 처리).
+    #   명령 전체가 -Command "…" 의 큰따옴표 안에 들어가므로 큰따옴표가 든 항목 이름은 넘기지 않습니다(그때는 기본값으로 물음).
+    $envPrefix = ''
+    if ($env:DT2_KEEP_ACCOUNT -match '^[YyNn]') {
+        $envPrefix += "`$env:DT2_KEEP_ACCOUNT='$($env:DT2_KEEP_ACCOUNT.Substring(0, 1).ToLower())'; "
+    }
+    if (-not [string]::IsNullOrEmpty($env:BW_DEFAULT_PAT_ITEM) -and $env:BW_DEFAULT_PAT_ITEM -notmatch '"') {
+        $envPrefix += "`$env:BW_DEFAULT_PAT_ITEM = $(& $q $env:BW_DEFAULT_PAT_ITEM); "
+    }
     if (-not [string]::IsNullOrEmpty($OnlineUrl)) {
         $invoke = "& ([scriptblock]::Create((Invoke-RestMethod -Uri $(& $q $OnlineUrl) -Headers @{ 'Cache-Control' = 'no-cache, no-store, must-revalidate'; 'Pragma' = 'no-cache' } -ErrorAction Stop)))$argText"
-        $prefix = ''
+        $prefix = $envPrefix
     } else {
         if ([string]::IsNullOrEmpty($ScriptFilePath)) {
             $ScriptFilePath = Join-Path (Get-Dt2RepoRoot) ($RepoScriptPath -replace '/', '\')
@@ -1179,7 +1190,7 @@ function Get-ElevatedRelaunchCommand {
         # 승격 창이 부모의 환경 변수를 물려받는다고 기대하지 않고 저장소 경로를 명령 안에서 다시 지정합니다.
         # 저장소 경로 = 파일 경로에서 \scripts\windows\ 앞부분 (dev-env·autohotkey·하위 폴더 모두 같은 규칙)
         $repoRoot = if ($ScriptFilePath -match '^(.*?)\\scripts\\windows\\') { $Matches[1] } else { Get-Dt2RepoRoot }
-        $prefix = "`$env:DT2_REPO_WIN = $(& $q $repoRoot); "
+        $prefix = "`$env:DT2_REPO_WIN = $(& $q $repoRoot); $envPrefix"
     }
     return "$prefix" + "try { $invoke } finally { Write-Host ''; try { `$Host.UI.RawUI.FlushInputBuffer() } catch { }; [void](Read-Host '엔터(Enter) 키를 누르면 이 관리자 창을 닫습니다') }"
 }

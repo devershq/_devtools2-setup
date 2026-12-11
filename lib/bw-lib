@@ -462,6 +462,18 @@ except:
     return 0
 }
 
+# 세션 오류(잠김·만료) 때 저장된 세션 파일 지우기 — 파일이 지금 이 프로세스가 쓴 세션일 때만 지웁니다.
+#   오래 열린 창(Alt+H 등)이 옛 세션 키로 실패했을 때, 그사이 다른 터미널이 다시 잠금 해제해 써 둔 새 세션 파일을
+#   지우면 다음 실행마다 비밀번호를 다시 묻게 됩니다.
+_bw_drop_stale_session_file() {
+    local _saved
+    _saved=$(cat "$_BW_SESSION_FILE" 2>/dev/null) || return 0
+    if [ -z "${BW_SESSION:-}" ] || [ "$_saved" = "${BW_SESSION:-}" ]; then
+        rm -f "$_BW_SESSION_FILE"
+    fi
+    _saved=""
+}
+
 # ── 폴더명으로 일치하는 폴더 ID 목록 반환 (공백 구분) ─────────────────────────
 # 인수: $1 = 폴더명 (정확 일치)
 # 출력: 폴더 ID 목록 (공백 구분) → 일치 없으면 빈 문자열
@@ -476,7 +488,7 @@ bw_get_folder_ids() {
     if [ $_RC -ne 0 ]; then
         if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
             echo "❌ Bitwarden 세션이 만료되었습니다." >&2
-            rm -f "$_BW_SESSION_FILE"
+            _bw_drop_stale_session_file
         fi
         rm -f "$_ERR_FILE"
         return 1
@@ -536,7 +548,7 @@ bw_get_items_by_folder_ids() {
         if [ $_RC -ne 0 ]; then
             if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
                 echo "❌ Bitwarden 세션이 만료되었습니다." >&2
-                rm -f "$_BW_SESSION_FILE"
+                _bw_drop_stale_session_file
             fi
             rm -f "$_ERR_FILE"
             return 1
@@ -691,7 +703,7 @@ _bw_search_raw() {
     if [ $_RC -ne 0 ]; then
         if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
             echo "❌ Bitwarden 세션이 만료되었습니다. 다시 실행해주세요." >&2
-            rm -f "$_BW_SESSION_FILE"
+            _bw_drop_stale_session_file
         fi
         rm -f "$_ERR_FILE"
         return 1
@@ -1278,6 +1290,10 @@ bw_setup_github_auth() {
         if bw_read_stored_github_credential "$_host"; then
             _stored_pat="$BW_STORED_GH_PAT"
             _login=$(bw_github_token_check "$_stored_pat") || _tc=$?
+        else
+            # 파일에 줄은 있지만 git 이 그 PAT 를 내주지 않음(자격 증명 도우미가 store 가 아님 — 비었거나 cache·GCM 등).
+            #   예전에는 _tc=0 그대로라 "계정  의 유효한 PAT" 로 안내하고, N·무인 실행이면 아무것도 하지 않고 성공(0)으로 끝났음.
+            _tc=3
         fi
         BW_STORED_GH_PAT=""
         # 기본 PAT 가 유효해도 계정별 PAT(credentials-<계정> — bw_save_owner_git_credentials)가 만료됐을 수 있습니다.
@@ -1304,6 +1320,9 @@ bw_setup_github_auth() {
         if [ "$_tc" -eq 1 ]; then
             echo "⚠️  저장된 GitHub PAT(${BW_STORED_GH_USER})가 만료되었거나 폐기되었습니다. Bitwarden 의 새 PAT 로 갱신합니다."
             _replace=replace
+        elif [ "$_tc" -eq 3 ]; then
+            # 교체 여부는 아래 bw_save_git_credentials 가 기존 줄과 비교해 묻습니다(기본 N — 확인 없이 덮지 않음)
+            echo "⚠️  ~/.git-credentials 에 ${_host} 줄이 있지만 git 이 읽지 못합니다(자격 증명 도우미가 store 가 아님). Bitwarden 의 PAT 로 설정합니다."
         elif [ -n "$_expired_owner" ]; then
             echo "⚠️  ${_expired_owner} 저장소 전용 PAT(PAT_${_expired_owner})가 만료되었거나 폐기되었습니다. Bitwarden 의 새 PAT 로 갱신합니다."
             _replace=replace
@@ -1337,6 +1356,22 @@ bw_setup_github_auth() {
     local _user="$BW_GH_USER" _email="$BW_GH_EMAIL" _pat="$BW_GH_PAT"
     if [ -n "$_replace" ]; then
         bw_confirm_github_renewal "$BW_STORED_GH_USER" "$_user" "$_pat" || return 1
+    fi
+    # 만료된 계정별 PAT 를 갱신하는 경우: Bitwarden 에 그 계정의 새 PAT 가 있고 유효한지 확인합니다
+    #   (bw_confirm_github_renewal 은 기본 PAT 만 봄 — 예전에는 PAT_<계정> 이 없거나 그것도 만료여도 "갱신" 후 성공(0)으로 끝났음)
+    if [ -n "${_expired_owner:-}" ]; then
+        local _new_opat _nrc=0
+        _new_opat=$(bw_pick_pat "https://${_host}/${_expired_owner}/x" "" "${BW_GH_OWNER_PATS:-}")
+        if [ -z "$_new_opat" ]; then
+            echo "❌ Bitwarden 항목에 PAT_${_expired_owner} 필드가 없어 ${_expired_owner} 저장소 전용 PAT 를 갱신할 수 없습니다." >&2
+            return 1
+        fi
+        bw_github_token_check "$_new_opat" >/dev/null || _nrc=$?
+        _new_opat=""
+        if [ "$_nrc" -eq 1 ]; then
+            echo "❌ Bitwarden 의 PAT_${_expired_owner} 도 만료되었거나 폐기되었습니다. GitHub 에서 새 PAT 를 만들어 Bitwarden 에 넣은 뒤 다시 실행하세요." >&2
+            return 1
+        fi
     fi
 
     bw_setup_git_config "$_user" "$_email"
@@ -1420,11 +1455,14 @@ ASKEOF
     trap 'rm -f "$_ASKPASS"; exit 143' TERM
 
     echo "🚀 저장소 클론 중: $_REPO_URL -> $_TARGET_DIR"
+    # -c credential.helper= : 이 PC 의 자격 증명 도우미(store 등)를 끄고 위 askpass(Bitwarden PAT)만 씁니다.
+    #   도우미는 askpass 보다 먼저 쓰여, 예전에는 저장된 만료·다른 계정 PAT 로 시도해 실패했고(폴백의 "Bitwarden PAT 로 다시 시도"가
+    #   같은 PAT 로 다시 실패), 성공하면 git 이 도우미에 PAT 를 저장해 아래 "저장하시겠습니까?" 에 N 을 답해도 남았습니다.
     BW_ASKPASS_USER="$_GIT_USERNAME" \
     BW_ASKPASS_PAT="$_CLONE_PAT" \
     GIT_ASKPASS="$_ASKPASS" \
     GIT_TERMINAL_PROMPT=0 \
-    git clone "$_REPO_URL" "$_TARGET_DIR"
+    git -c credential.helper= clone "$_REPO_URL" "$_TARGET_DIR"
     local _RC=$?
     rm -f "$_ASKPASS"
     _bw_trap_restore
@@ -1624,7 +1662,9 @@ bw_parse_server_items() {
     local raw_data="$1"
     [ -z "$raw_data" ] && return 0
 
-    python3 -c '
+    # 파이프로 넘깁니다 — here-string(<<<)은 bash 5.3 에서 64KB 를 넘으면 /tmp 임시 파일로 내려가
+    #   비밀번호·SSH 개인 키가 든 서버 목록이 잠깐이라도 디스크에 쓰입니다(실측).
+    printf '%s\n' "$raw_data" | python3 -c '
 import sys, json, re
 
 raw_all = sys.stdin.read()
@@ -1685,6 +1725,6 @@ for item in all_items:
         display += " 🔑"
 
     print(f"{display}\t{item_id}\t{username}\t{clean_uri}\t{has_key}")
-' "$BW_SSH_KEY_FIELD" <<< "$raw_data"
+' "$BW_SSH_KEY_FIELD"
 }
 

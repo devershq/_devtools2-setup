@@ -420,5 +420,70 @@ DT2_KEEP_ACCOUNT=y; _detect_account; _ask_keep_account
 check "계정별 PAT 만 만료 → 묻지 않고 갱신" '[ "$out" = "rc=0 https://me:owner_new@github.com" ]' "$out"
 
 echo ""
+echo "▶ Bitwarden PAT 로 clone·저장된 PAT 확인 (bw_git_clone·bw_setup_github_auth)"
+# clone 은 이 PC 의 자격 증명 도우미를 끄고 Bitwarden PAT(askpass)만 써야 함 — 도우미가 먼저 쓰이면 저장된 만료·다른 계정 PAT 로 실패하고,
+#   성공하면 git 이 PAT 를 도우미에 저장해 "저장하시겠습니까?" 의 N 이 소용없었음. 가짜 git 으로 넘긴 인수를 봄.
+mkdir -p "$T/fakegit"
+printf '#!/bin/sh\necho "$*" >> "%s/fakegit/log"\nexit 0\n' "$T" > "$T/fakegit/git"
+chmod +x "$T/fakegit/git"
+out=$(PATH="$T/fakegit:$PATH" run "BW_SESSION=x
+bw_find_item_live() { printf 'me\tme@x\tx\tPAT1\t\n'; }
+bw_save_git_credentials() { :; }; bw_setup_gh_auth() { :; }; bw_setup_git_config() { :; }
+bw_git_clone https://github.com/acme/r.git '$T/clone-out' >/dev/null; echo rc=\$?")
+check "bw_git_clone → 이 PC 의 자격 증명 도우미를 끄고 clone" 'grep -q "rc=0" <<<"$out" && grep -q -- "-c credential.helper= clone https://github.com/acme/r.git" "$T/fakegit/log"' "$out $(cat "$T/fakegit/log" 2>&1)"
+
+# ~/.git-credentials 에 줄은 있지만 git 이 읽지 못하면(도우미가 store 가 아님) "유효한 PAT" 로 보지 않고 Bitwarden 으로 설정
+mkdir -p "$T/h-unread"
+echo "https://me:old@github.com" > "$T/h-unread/.git-credentials"
+out=$(HOME="$T/h-unread" XDG_CONFIG_HOME="$T/h-unread/.config" GIT_CONFIG_NOSYSTEM=1 DT2_NONINTERACTIVE=1 bash -c "
+source '$ROOT/lib/ui-lib'; source '$ROOT/lib/bw-lib'
+bw_github_token_check() { echo me; return 0; }
+bw_get_github_account() { echo BW-OPENED; return 1; }
+bw_setup_github_auth; echo rc=\$?" 2>&1)
+check "저장된 PAT 를 읽지 못함 → 유효로 안내하지 않고 Bitwarden 으로(실패는 실패로)" 'grep -q "읽지 못합니다" <<<"$out" && grep -q BW-OPENED <<<"$out" && grep -q "rc=1" <<<"$out" && ! grep -q "유효한 GitHub PAT" <<<"$out"' "$out"
+
+# 만료된 계정별 PAT(credentials-<계정>) 갱신: Bitwarden 에 PAT_<계정> 이 없거나 그것도 만료면 실패(1), 있으면 새 PAT 로 교체
+owner_renew() {
+    rm -rf "$T/h-owner"; mkdir -p "$T/h-owner/.config/git"
+    echo "https://me:base_ok@github.com" > "$T/h-owner/.git-credentials"
+    echo "https://me:owner_old@github.com" > "$T/h-owner/.config/git/credentials-acme"
+    HOME="$T/h-owner" XDG_CONFIG_HOME="$T/h-owner/.config" GIT_CONFIG_NOSYSTEM=1 DT2_NONINTERACTIVE=1 bash -c "
+git config --global credential.helper store; git config --global user.name me
+git config --global --add credential.https://github.com/acme.helper ''
+git config --global --add credential.https://github.com/acme.helper \"store --file \\\"\$HOME/.config/git/credentials-acme\\\"\"
+source '$ROOT/lib/ui-lib'; source '$ROOT/lib/bw-lib'
+bw_github_token_check() { case \"\$1\" in *_old|*_exp) return 1;; *) echo me; return 0;; esac; }
+bw_get_github_account() { BW_GH_USER=me BW_GH_EMAIL=me@x BW_GH_PAT=base_ok BW_GH_ITEM=i BW_GH_OWNER_PATS='$1'; }
+bw_setup_gh_auth() { :; }
+bw_setup_github_auth >/dev/null 2>&1; echo \"rc=\$? \$(cat \"\$HOME/.config/git/credentials-acme\")\"" 2>&1 | tail -n 1
+}
+out=$(owner_renew "")
+check "계정별 PAT 만료 + Bitwarden 에 PAT_<계정> 없음 → 실패(갱신했다고 하지 않음)" '[ "$out" = "rc=1 https://me:owner_old@github.com" ]' "$out"
+out=$(owner_renew "acme=owner_exp")
+check "계정별 PAT 만료 + Bitwarden 의 PAT_<계정> 도 만료 → 실패" '[ "$out" = "rc=1 https://me:owner_old@github.com" ]' "$out"
+out=$(owner_renew "acme=owner_new")
+check "계정별 PAT 만료 + Bitwarden 의 새 PAT_<계정> → 교체" '[ "$out" = "rc=0 https://me:owner_new@github.com" ]' "$out"
+
+# 세션 오류 때 세션 파일은 이 프로세스가 쓴 세션일 때만 지움 — 다른 터미널이 새로 잠금 해제해 써 둔 파일은 남김
+sess_drop() {
+    run "_BW_SESSION_FILE='$T/sess-file'; echo new-key > \"\$_BW_SESSION_FILE\"
+bw() { echo 'Vault is locked.' >&2; return 1; }
+BW_SESSION='$1' bw_find_item_live x >/dev/null 2>&1; [ -e \"\$_BW_SESSION_FILE\" ] && echo KEPT || echo DROPPED"
+}
+out=$(sess_drop old-key)
+check "옛 세션으로 실패 → 다른 터미널이 쓴 새 세션 파일은 남김" '[ "$(tail -n 1 <<<"$out")" = KEPT ]' "$out"
+out=$(sess_drop new-key)
+check "파일과 같은 세션으로 실패 → 세션 파일 지움" '[ "$(tail -n 1 <<<"$out")" = DROPPED ]' "$out"
+
+echo ""
+echo "▶ 내려받기 실패 이유 표시 (download_with_progress)"
+# curl 의 실패 이유("curl: (6) …")가 진행 막대 처리에 버려지지 않고 오류 출력에 남는가 — 가짜 curl 로 네트워크 없이
+mkdir -p "$T/fakecurl"
+printf '#!/bin/sh\necho "curl: (6) Could not resolve host: example.invalid" >&2\nexit 6\n' > "$T/fakecurl/curl"
+chmod +x "$T/fakecurl/curl"
+out=$(PATH="$T/fakecurl:$PATH" bash -c "source '$ROOT/lib/ui-lib'; download_with_progress https://example.invalid/x '$T/dl.bin' 시험 2>&1 >/dev/null; echo rc=\$?")
+check "받기 실패 → 종료 코드 그대로, curl 의 실패 이유를 오류 출력에 표시" 'grep -q "Could not resolve host" <<<"$out" && grep -q "rc=6" <<<"$out"' "$out"
+
+echo ""
 echo "결과: 통과 $PASS, 실패 $FAIL"
 [ "$FAIL" -eq 0 ]
