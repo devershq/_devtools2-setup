@@ -43,7 +43,7 @@ foreach (\$f in 'install.ps1', 'lib/ui.ps1') {
 \$t = [IO.File]::ReadAllText((Join-Path \$root 'install.ps1'), [Text.UTF8Encoding]::new(\$false))
 \$a = [System.Management.Automation.Language.Parser]::ParseInput(\$t, [ref]\$null, [ref]\$null)
 # Windows 에만 있는 명령은 리눅스 pwsh(GitHub Actions ubuntu)에서 Get-Command 로 못 찾으므로 정의된 것으로 봄 (PS 5.1 은 \$IsWindows 가 없음 → Windows)
-if (\$IsWindows -eq \$false) { 'Get-CimInstance', 'Get-WindowsOptionalFeature', 'Enable-WindowsOptionalFeature', 'wsl', 'wsl.exe' | ForEach-Object { \$defs[\$_] = 1 } }
+if (\$IsWindows -eq \$false) { 'Get-CimInstance', 'Get-WindowsOptionalFeature', 'Enable-WindowsOptionalFeature', 'wsl', 'wsl.exe', 'Get-Acl', 'icacls.exe' | ForEach-Object { \$defs[\$_] = 1 } }
 \$a.FindAll({ \$args[0] -is [System.Management.Automation.Language.CommandAst] }, \$true) | ForEach-Object { \$_.GetCommandName() } |
     Where-Object { \$_ -and -not \$defs[\$_] -and -not (Get-Command \$_ -ErrorAction SilentlyContinue) } | Sort-Object -Unique |
     ForEach-Object { \$bad += \"정의 없는 함수: \$_\" }
@@ -418,6 +418,26 @@ DT2_KEEP_ACCOUNT=y; _detect_account; _ask_keep_account
 ( _prepare_account ) >/dev/null 2>&1; echo \"rc=\$? \$(cat \"\$HOME/.config/git/credentials-acme\")\"
 " 2>&1 | tail -n 1)
 check "계정별 PAT 만 만료 → 묻지 않고 갱신" '[ "$out" = "rc=0 https://me:owner_new@github.com" ]' "$out"
+
+echo ""
+echo "▶ Windows 설치 폴더 권한·기존 가상 디스크 재등록 (install.ps1 — 정적 검사)"
+# 설치 폴더를 이 계정 전용으로(상속 끊고 나·SYSTEM·Administrators — SID 로) 만드는가, 새 폴더를 만든 뒤와 재등록 전 모두
+ps1="$ROOT/install.ps1"
+ln_of() { grep -n -- "$1" "$ps1" | head -n 1 | cut -d: -f1; }
+acl_fn=$(sed -n '/^function Set-Dt2PrivateFolderAcl/,/^}/p' "$ps1")
+check "설치 폴더 권한: 상속 끊고 나(SID)·SYSTEM·Administrators 만" 'grep -q "/inheritance:r" <<<"$acl_fn" && grep -q "WindowsIdentity\]::GetCurrent().User.Value" <<<"$acl_fn" && grep -q "S-1-5-18" <<<"$acl_fn" && grep -q "S-1-5-32-544" <<<"$acl_fn"' "$acl_fn"
+mk=$(ln_of 'New-Item -ItemType Directory -Path $wslInstallPath')
+acl_mk=$(awk -v s="$mk" 'NR>s && /Set-Dt2PrivateFolderAcl \$wslInstallPath/ {print NR; exit}' "$ps1")
+imp=$(ln_of '"--import `"$wslName`"')
+check "새 설치: 폴더를 만든 뒤 wsl --import 전에 권한을 좁힘" '[ -n "$mk" ] && [ -n "$acl_mk" ] && [ -n "$imp" ] && [ "$acl_mk" -lt "$imp" ] && [ $((acl_mk - mk)) -lt 6 ]' "New-Item ${mk:-?} · 권한 ${acl_mk:-?} · import ${imp:-?}"
+fw=$(ln_of 'Get-Dt2ForeignWriters @($wslInstallPath, $existingVhdx)')
+ask=$(ln_of 'Prompt-Confirm "기존 가상 디스크를')
+inp=$(ln_of 'wsl --import-in-place $wslName $existingVhdx')
+acl_re=$(awk -v s="$ask" -v e="$inp" 'NR>s && NR<e && /Set-Dt2PrivateFolderAcl \$wslInstallPath/ {print NR; exit}' "$ps1")
+check "재등록: 다른 사용자가 쓸 수 있었으면 묻기 전에 확인(기본 N), 등록 전에 권한을 좁힘" '[ -n "$fw" ] && [ -n "$ask" ] && [ "$fw" -lt "$ask" ] && grep -q "Prompt-Confirm \"기존 가상 디스크를.*\$reuseDefault" "$ps1" && [ -n "$acl_re" ]' "확인 ${fw:-?} · 질문 ${ask:-?} · 권한 ${acl_re:-?} · 등록 ${inp:-?}"
+st=$(awk -v s="$inp" 'NR>s && /Get-Dt2DistroUserState/ {print NR; exit}' "$ps1")
+skip=$(awk -v s="$inp" 'NR>s && /\$skipDownload = \$true/ {print NR; exit}' "$ps1")
+check "재등록 뒤 기본 사용자(wsl.conf)를 확인하고 없으면 멈춤 — 사용자 계정 단계를 건너뛰기 전에" '[ -n "$st" ] && [ -n "$skip" ] && [ "$st" -lt "$skip" ] && sed -n "${st},${skip}p" "$ps1" | grep -q "Exit-WslSetup 1"' "확인 ${st:-?} · 건너뛰기 ${skip:-?}"
 
 echo ""
 echo "▶ Bitwarden PAT 로 clone·저장된 PAT 확인 (bw_git_clone·bw_setup_github_auth)"

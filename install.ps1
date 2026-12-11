@@ -725,22 +725,9 @@ if ($isWslEngineInstalled -and -not $isUpdateRequired) {
     }
 }
 
-# 등록된 배포판을 HKCU Lxss 레지스트리로도 확인해 목록에 합칩니다.
-#   ● wsl --list 는 5초(업데이트 뒤 3초) 안에 끝나지 않으면 빈 목록이 되어, devtools2 가 있는데도 "새 설치"로 판정하고
-#     경로·비밀번호·내려받기까지 진행한 뒤 wsl --import 에서야 실패했습니다. WSL 은 등록한 배포판을 이 키에 기록하므로
-#     출력 인코딩·타임아웃과 무관하게 판정할 수 있습니다(오프라인 가져오기와 같은 방식).
-#   ● 레지스트리에만 있고 실제로는 응답하지 않는 경우는 아래 "확인 불가" 분기가 삭제 없이 중단시킵니다.
-try {
-    $lxssNames = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
-        ForEach-Object { [string](Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DistributionName } |
-        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    foreach ($lxssName in $lxssNames) {
-        if (-not ($registeredDistros -contains $lxssName)) { $registeredDistros += $lxssName }
-    }
-} catch {}
-
-# 4. 'devtools2'가 이미 등록되어 있다면 신규 설치를 건너뛰고 계속 진행
-if ($registeredDistros -contains $wslName) {
+# 배포판의 기본 사용자 설정 상태: 'ok'(wsl.conf [user] default 있음) · 'missing'(없음 — Step 3-5 전에 중단) · 'unknown'(확인 불가)
+#   이미 등록된 배포판과, 폴더에 남은 가상 디스크를 다시 등록한 경우(Install-NewDevtools2Distro) 둘 다 이 함수로 봅니다.
+function Get-Dt2DistroUserState {
     # 기존 배포판에 Step 3-5(사용자 계정 및 wsl.conf [user] default 설정)가 완료되었는지 확인
     # ⚠️ 판정이 "확인 불가"(WSL 일시 오류로 명령 자체가 실패)인 경우를 "미완성"과 구분합니다.
     #    확인하지 못했다는 이유만으로 배포판을 지우면 안의 데이터가 전부 사라지기 때문입니다.
@@ -766,6 +753,30 @@ if ($registeredDistros -contains $wslName) {
         }
     } catch {}
     Remove-Item $confOutFile, "$confOutFile.err" -Force -ErrorAction SilentlyContinue
+    if (-not $confReadOk) { return 'unknown' }
+    if ($hasDefaultUser) { return 'ok' }
+    return 'missing'
+}
+
+# 등록된 배포판을 HKCU Lxss 레지스트리로도 확인해 목록에 합칩니다.
+#   ● wsl --list 는 5초(업데이트 뒤 3초) 안에 끝나지 않으면 빈 목록이 되어, devtools2 가 있는데도 "새 설치"로 판정하고
+#     경로·비밀번호·내려받기까지 진행한 뒤 wsl --import 에서야 실패했습니다. WSL 은 등록한 배포판을 이 키에 기록하므로
+#     출력 인코딩·타임아웃과 무관하게 판정할 수 있습니다(오프라인 가져오기와 같은 방식).
+#   ● 레지스트리에만 있고 실제로는 응답하지 않는 경우는 아래 "확인 불가" 분기가 삭제 없이 중단시킵니다.
+try {
+    $lxssNames = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
+        ForEach-Object { [string](Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DistributionName } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    foreach ($lxssName in $lxssNames) {
+        if (-not ($registeredDistros -contains $lxssName)) { $registeredDistros += $lxssName }
+    }
+} catch {}
+
+# 4. 'devtools2'가 이미 등록되어 있다면 신규 설치를 건너뛰고 계속 진행
+if ($registeredDistros -contains $wslName) {
+    $userState = Get-Dt2DistroUserState
+    $hasDefaultUser = ($userState -eq 'ok')
+    $confReadOk = ($userState -ne 'unknown')
 
     if ($hasDefaultUser) {
         Write-Success "이미 있는 WSL 배포판을 그대로 사용합니다: $wslName"
@@ -800,6 +811,58 @@ if ($registeredDistros -contains $wslName) {
             Exit-WslSetup 1
         }
     }
+}
+
+# ── 설치 폴더를 이 Windows 계정 전용으로 (AGENTS.md 2-2 — 한 PC 의 여러 Windows 사용자) ──────────────
+# 배포판 디스크(ext4.vhdx)에는 SSH 키·GitHub PAT 등이 들어가므로 같은 PC 의 다른 사용자가 읽거나 바꾸면 안 됩니다.
+#   ● C: 기본 위치(%LOCALAPPDATA%\WSL\…)는 사용자 프로필 아래라 Windows 가 이미 "나·SYSTEM·Administrators" 만 허용하지만,
+#     개발자 드라이브 등 다른 드라이브의 루트는 보통 "인증된 사용자: 수정" 을 아래로 물려줘 다른 사용자도 접근할 수 있었습니다.
+#   ● 드라이브와 관계없이 설치 폴더에 같은 규칙을 적용합니다: 상속을 끊고 나(SID)·SYSTEM·Administrators 만 모든 권한.
+#     WSL 은 프로필 폴더(같은 구성)에서 정상 동작하므로 가상 디스크 연결에 필요한 권한은 이것으로 충분합니다.
+#     개발자 드라이브(ReFS)도 권한은 NTFS 와 같은 방식이라 그대로 적용됩니다.
+#   ● 상위 폴더(<드라이브>\wsl\devtools2)는 다른 사용자도 쓰는 자리라 건드리지 않습니다(내 계정 폴더만).
+#   ● 이름 대신 SID 로 지정합니다(한글·도메인 계정 이름과 무관). 실패하면 경고만 하고 계속합니다.
+function Set-Dt2PrivateFolderAcl {
+    param([string]$Path)
+    $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $out = & icacls.exe $Path /inheritance:r /grant:r "*${mySid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "설치 폴더를 이 계정 전용으로 바꾸지 못했습니다(계속 진행): $Path — $(($out | Out-String).Trim())"
+        return
+    }
+    # 폴더에 직접 붙은 다른 사용자의 허용 규칙(상속이 아닌 것)도 지웁니다 — 다른 사용자가 미리 만든 폴더일 수 있음
+    try {
+        $keep = @($mySid, 'S-1-5-18', 'S-1-5-32-544')
+        foreach ($r in (Get-Acl -LiteralPath $Path -ErrorAction Stop).Access) {
+            if ($r.IsInherited -or $r.AccessControlType -ne 'Allow') { continue }
+            try { $sid = $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { continue }
+            if ($keep -notcontains $sid) { & icacls.exe $Path /remove:g "*$sid" 2>&1 | Out-Null }
+        }
+    } catch {}
+}
+
+# 다른 사용자가 이 경로들(폴더·파일)에 쓸 수 있었는지 — 쓸 수 있었던 주체 이름 목록(없으면 빈 배열)
+#   폴더에 남은 가상 디스크를 다시 등록하기 전에 봅니다: 다른 사용자가 미리 만들어 두었거나 바꿔 둔 디스크를
+#   Enter 한 번에 내 배포판으로 등록하면 그 사람이 넣어 둔 내용이 내 권한으로 실행될 수 있습니다.
+#   나·SYSTEM·Administrators(관리자는 이미 PC 전체 권한)는 제외하고, 하위 항목에만 적용되는 규칙(InheritOnly)도 제외합니다.
+function Get-Dt2ForeignWriters {
+    param([string[]]$Paths)
+    $mine = @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+    # 쓰기·만들기·지우기·권한/소유자 바꾸기, 그리고 일반 쓰기/모든 권한(GENERIC_WRITE·GENERIC_ALL) 비트
+    $writeMask = [int64](0x2 -bor 0x4 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    $found = @()
+    foreach ($p in $Paths) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        try { $acl = Get-Acl -LiteralPath $p -ErrorAction Stop } catch { $found += "(권한 확인 불가: $p)"; continue }
+        foreach ($r in $acl.Access) {
+            if ($r.AccessControlType -ne 'Allow') { continue }
+            if (($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+            if (([int64]$r.FileSystemRights -band $writeMask) -eq 0) { continue }
+            try { $sid = $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $sid = [string]$r.IdentityReference }
+            if ($mine -notcontains $sid -and $found -notcontains [string]$r.IdentityReference) { $found += [string]$r.IdentityReference }
+        }
+    }
+    return ,$found
 }
 
 # 배포판을 새로 만드는 경우에만 Step 2~3-5(경로 선택·다운로드·import·계정 구성)를 실행합니다.
@@ -903,8 +966,17 @@ function Install-NewDevtools2Distro {
         Write-Success "지정된 경로에 기존 WSL 가상 디스크(ext4.vhdx)가 발견되었습니다:"
         Write-Host "   $existingVhdx" -ForegroundColor Cyan
         Write-Host ""
-        $useExisting = Prompt-Confirm "기존 가상 디스크를 '$wslName' 배포판으로 즉시 재등록하여 사용하시겠습니까?" "Y"
+        # 다른 사용자가 이 폴더·디스크에 쓸 수 있었으면(예전 설치의 넓은 권한·다른 사용자가 미리 만든 폴더) 기본값을 N 으로
+        $foreignWriters = Get-Dt2ForeignWriters @($wslInstallPath, $existingVhdx)
+        $reuseDefault = "Y"
+        if ($foreignWriters.Count -gt 0) {
+            Write-Warn "이 폴더나 가상 디스크는 다른 사용자도 쓰거나 바꿀 수 있었습니다: $($foreignWriters -join ', ')"
+            Write-Warn "내가 만든 디스크가 확실할 때만 재등록하세요(다른 사용자가 넣어 둔 디스크면 그 내용이 내 권한으로 실행될 수 있음)."
+            $reuseDefault = "N"
+        }
+        $useExisting = Prompt-Confirm "기존 가상 디스크를 '$wslName' 배포판으로 즉시 재등록하여 사용하시겠습니까?" $reuseDefault
         if ($useExisting) {
+            Set-Dt2PrivateFolderAcl $wslInstallPath
             Write-Info "기존 가상 디스크를 $(Get-Dt2Josa "'$wslName'" '으로') 등록 중..."
             # ⚠️ "wsl --import ... --vhd" 는 vhdx 를 설치 위치로 "복사"하므로, 원본이 이미 설치 위치
             #    ($wslInstallPath\ext4.vhdx)에 있으면 같은 경로로 복사하려다 실패합니다.
@@ -912,6 +984,19 @@ function Install-NewDevtools2Distro {
             wsl --import-in-place $wslName $existingVhdx
             if ($LASTEXITCODE -eq 0) {
                 Write-Success "기존 가상 디스크 재등록 완료"
+                # 재등록하면 아래 Step 3-1~3-5(사용자 계정·wsl.conf)를 건너뛰므로, 사용자 설정 전에 중단된 디스크였다면
+                # 기본 사용자가 root 인 채로 설치(install.sh)가 이어집니다 — 이미 등록된 배포판과 같은 기준으로 확인합니다.
+                $reState = Get-Dt2DistroUserState
+                if ($reState -ne 'ok') {
+                    if ($reState -eq 'missing') {
+                        Write-Warn "다시 등록한 가상 디스크에 기본 사용자 설정(Step 3-5)이 없습니다 — 사용자 계정을 만들기 전에 중단된 디스크입니다."
+                    } else {
+                        Write-Warn "다시 등록한 가상 디스크의 기본 사용자 설정(/etc/wsl.conf)을 확인하지 못했습니다(WSL 일시 오류일 수 있음)."
+                    }
+                    Write-Warn "root 로 설치가 진행되지 않게 여기서 멈춥니다. 다시 실행하면 이 배포판을 어떻게 할지 묻습니다(지우면 안의 파일도 지워짐)."
+                    Pause-Script
+                    Exit-WslSetup 1
+                }
                 $skipDownload = $true
                 $installedDistroDesc = "Ubuntu (기존 가상 디스크 재등록)"
             } else {
@@ -1195,6 +1280,8 @@ function Install-NewDevtools2Distro {
         if (-not (Test-Path $wslInstallPath)) {
             New-Item -ItemType Directory -Path $wslInstallPath -Force | Out-Null
         }
+        # 이 계정 전용 폴더로 (드라이브와 관계없이 같은 규칙 — Set-Dt2PrivateFolderAcl 설명). ext4.vhdx 는 이 권한을 물려받음
+        Set-Dt2PrivateFolderAcl $wslInstallPath
 
         Write-Info "배포판을 '$wslName' 이름으로 생성 중... ($wslInstallPath)"
 
