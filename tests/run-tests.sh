@@ -507,6 +507,25 @@ out=$(sess_drop new-key)
 check "파일과 같은 세션으로 실패 → 세션 파일 지움" '[ "$(tail -n 1 <<<"$out")" = DROPPED ]' "$out"
 
 echo ""
+echo "▶ 비밀값 복사 — Win+V 기록이 켜져 있을 때만 기록 제외 복사 (copy_secret_to_clipboard)"
+# 꺼짐(0x0)으로 확인될 때만 일반 복사(빠름), 켜짐·값 없음·읽기 실패는 기록 제외 복사(PowerShell).
+#   가짜 reg.exe·powershell.exe·clip.exe 로 — 복사 함수가 도구 출력을 버리므로 어느 쪽이 불렸는지는 파일에 기록
+clip_mode() {
+    run "IS_WSL=true
+$1
+powershell.exe() { cat >/dev/null; echo PS-COPY >>'$T/clip.log'; }
+clip.exe() { cat >/dev/null; echo CLIP-COPY >>'$T/clip.log'; }
+copy_secret_to_clipboard secret-value"
+    cat "$T/clip.log" 2>/dev/null; rm -f "$T/clip.log"
+}
+out=$(clip_mode "reg.exe() { printf '    EnableClipboardHistory    REG_DWORD    0x0\r\n'; }")
+check "Win+V 기록 꺼짐 → PowerShell 없이 일반 복사" 'grep -q CLIP-COPY <<<"$out" && ! grep -q PS-COPY <<<"$out"' "$out"
+out=$(clip_mode "reg.exe() { printf '    EnableClipboardHistory    REG_DWORD    0x1\r\n'; }")
+check "Win+V 기록 켜짐 → 기록 제외 복사(PowerShell)" 'grep -q PS-COPY <<<"$out" && ! grep -q CLIP-COPY <<<"$out"' "$out"
+out=$(clip_mode "reg.exe() { return 1; }")
+check "설정을 읽지 못함 → 기록 제외 복사(안전한 쪽)" 'grep -q PS-COPY <<<"$out"' "$out"
+
+echo ""
 echo "▶ 내려받기 실패 이유 표시 (download_with_progress)"
 # curl 의 실패 이유("curl: (6) …")가 진행 막대 처리에 버려지지 않고 오류 출력에 남는가 — 가짜 curl 로 네트워크 없이
 mkdir -p "$T/fakecurl"

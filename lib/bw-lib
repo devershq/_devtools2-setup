@@ -134,6 +134,15 @@ copy_to_clipboard() {
     return 1
 }
 
+# Windows 클립보드 기록(Win+V)이 켜져 있는지 — 꺼짐(EnableClipboardHistory = 0)으로 확인될 때만 거짓(1).
+#   값이 없거나 읽지 못하면 켜진 것으로 봅니다(판단이 틀려도 느려질 뿐 비밀값이 기록에 남지 않는 쪽).
+#   /mnt/c 에서 실행해 WSL 경로(UNC) 경고가 섞이지 않게 합니다.
+_dt2_clipboard_history_on() {
+    local _out
+    _out=$(cd /mnt/c 2>/dev/null; reg.exe query 'HKCU\Software\Microsoft\Clipboard' /v EnableClipboardHistory 2>/dev/null) || return 0
+    ! grep -qiE 'EnableClipboardHistory[[:space:]]+REG_DWORD[[:space:]]+0x0([^0-9a-f]|$)' <<<"${_out//$'\r'/}"
+}
+
 # 비밀값(비밀번호·키 파일 Base64 등)을 클립보드에 복사한다 — copy_secret_to_clipboard <값>
 #   (Alt+H 서버 비밀번호·명령 팔레트 Base64 변환이 씀). WSL 에서는 Windows 클립보드 기록(Win+V)·클라우드 동기화에 남지 않게 한다.
 # ● clip.exe 는 일반 텍스트로 넣어 지워도 Win+V 기록·동기화에 남았다. Windows 는 비밀번호 관리자용으로
@@ -142,9 +151,12 @@ copy_to_clipboard() {
 #   비밀번호는 명령 인자가 아니라 표준 입력으로 넘긴다(프로세스 목록 노출 방지). SetDataObject(…, $true) 라야
 #   PowerShell 이 끝난 뒤에도 클립보드에 남는다. PowerShell 이 없거나 실패하면 일반 복사(copy_to_clipboard)로 넘어간다.
 # ● 리눅스 네이티브는 데스크톱마다 다른 비표준 표시라 일반 복사만 한다(지우기 타이머·종료 시 비움은 같음).
+# ● Win+V 기록이 꺼져 있으면(Windows 기본값) 제외할 기록이 없으므로 PowerShell 을 띄우지 않고 일반 복사만 한다
+#   (PowerShell 복사는 약 2.4초, 설정 확인은 약 0.1초 — 실측). 클라우드 동기화도 기록이 켜져 있어야 동작한다.
+#   설정은 복사할 때마다 확인하므로 나중에 Win+V 를 켜도 바로 제외해 복사한다.
 copy_secret_to_clipboard() {
     local _ps
-    if $IS_WSL && _ps=$(command -v powershell.exe); then
+    if $IS_WSL && _dt2_clipboard_history_on && _ps=$(command -v powershell.exe); then
         if printf '%s' "$1" | "$_ps" -NoProfile -NonInteractive -STA -Command '
             $ErrorActionPreference = "Stop"
             [Console]::InputEncoding = [System.Text.Encoding]::UTF8
