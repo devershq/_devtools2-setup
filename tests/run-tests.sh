@@ -196,9 +196,9 @@ out=$(run "$FAKE_FIND; bw_get_github_account; echo ITEM=\$BW_GH_ITEM")
 check "엔터(기본값)로 찾으면 기본 항목 이름 기록" 'grep -q "ITEM=github.com-main" <<<"$out"' "$out"
 out=$(run "KEEP=y; BW_GH_ITEM=my-item; DT2_KEEP_ACCOUNT_OUT='$T/keep.out'; _hand_off_account; echo DEF=\$BW_DEFAULT_PAT_ITEM; bash -c 'echo CHILD=\$BW_DEFAULT_PAT_ITEM'")
 check "리눅스: 이어지는 설치 단계(자식 프로세스)의 기본 항목이 입력한 이름" 'grep -q "CHILD=my-item" <<<"$out"' "$out"
-check "Windows: 결과 파일 1줄 y/n, 2줄 항목 이름" '[ "$(cat "$T/keep.out")" = "$(printf "y\nmy-item")" ]' "$(cat "$T/keep.out" 2>&1)"
+check "Windows: 결과 파일 keep=y/n, item=항목 이름(머리말로 읽음)" '[ "$(cat "$T/keep.out")" = "$(printf "keep=y\nitem=my-item")" ]' "$(cat "$T/keep.out" 2>&1)"
 out=$(run "KEEP=n; unset BW_GH_ITEM; DT2_KEEP_ACCOUNT_OUT='$T/keep.out'; _hand_off_account; echo DEF=\$BW_DEFAULT_PAT_ITEM")
-check "Bitwarden 을 열지 않았으면 기본값 그대로, 파일 2줄은 빈 줄" 'grep -q "DEF=github.com-main" <<<"$out" && [ "$(sed -n 2p "$T/keep.out")" = "" ] && [ "$(sed -n 1p "$T/keep.out")" = n ]' "$out"
+check "Bitwarden 을 열지 않았으면 기본값 그대로, 파일의 item= 은 빈 값" 'grep -q "DEF=github.com-main" <<<"$out" && [ "$(cat "$T/keep.out")" = "$(printf "keep=n\nitem=")" ]' "$out"
 rm -f "$T/keep.out"
 
 rm -f "$T/home/.git-credentials" "$T/home/.gitconfig" "$T"/home/.git-credentials.bak.*
@@ -438,6 +438,17 @@ check "재등록: 다른 사용자가 쓸 수 있었으면 묻기 전에 확인(
 st=$(awk -v s="$inp" 'NR>s && /Get-Dt2DistroUserState/ {print NR; exit}' "$ps1")
 skip=$(awk -v s="$inp" 'NR>s && /\$skipDownload = \$true/ {print NR; exit}' "$ps1")
 check "재등록 뒤 기본 사용자(wsl.conf)를 확인하고 없으면 멈춤 — 사용자 계정 단계를 건너뛰기 전에" '[ -n "$st" ] && [ -n "$skip" ] && [ "$st" -lt "$skip" ] && sed -n "${st},${skip}p" "$ps1" | grep -q "Exit-WslSetup 1"' "확인 ${st:-?} · 건너뛰기 ${skip:-?}"
+
+check "install.ps1 은 결정 파일을 줄 순서가 아니라 keep=·item= 머리말로 읽음" 'grep -q "StartsWith(.keep=.)" "$ROOT/install.ps1" && grep -q "StartsWith(.item=.)" "$ROOT/install.ps1" && ! grep -q "keepLines\[0\]" "$ROOT/install.ps1"'
+
+# WSL 상태 판단 — 늦게 뜨는 WSL·방금 닫은 내 가상 머신·Windows 언어·32비트 PowerShell 에서 잘못 판단하지 않는가 (정적 검사)
+check "wsl --version 이 5초 안에 안 끝나면 30초까지 한 번 더 기다림(늦게 뜬 WSL 을 미설치로 보지 않게)" 'grep -q "foreach (\$versionTimeout in @(5, 30))" "$ROOT/install.ps1"'
+vm=$(sed -n '/\$otherWslVmCount = @(Get-Process -Name vmmemWSL/,/\$otherWslVmCount--/p' "$ROOT/install.ps1")
+check "실행 중인 내 배포판이 없으면 남은 내 가상 머신을 끄고 다른 계정 WSL 을 다시 셈" 'grep -q "runningDistros.Count -eq 0" <<<"$vm" && grep -q "wsl.exe --shutdown" <<<"$vm"' "$vm"
+b32=$(grep -n "Is64BitProcess" "$ROOT/install.ps1" | head -n 1 | cut -d: -f1); adm=$(grep -n '^\$isAdmin = ' "$ROOT/install.ps1" | head -n 1 | cut -d: -f1)
+check "32비트 PowerShell 이면 관리자 승격 전에 안내하고 멈춤" '[ -n "$b32" ] && [ -n "$adm" ] && [ "$b32" -lt "$adm" ]' "32비트 ${b32:-?} · 승격 ${adm:-?}"
+run_fn=$(sed -n '/^function Test-WslDistroRunning/,/^}/p' "$ROOT/lib/ui.ps1")
+check "배포판 실행 여부는 상태 글자(Running)가 아니라 실행 중 이름 목록으로 판단(Windows 언어와 무관)" 'grep -q -- "--running --quiet" <<<"$run_fn" && ! grep -q "Running'"'"'" <<<"$run_fn"' "$run_fn"
 
 echo ""
 echo "▶ Bitwarden PAT 로 clone·저장된 PAT 확인 (bw_git_clone·bw_setup_github_auth)"

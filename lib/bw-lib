@@ -134,6 +134,36 @@ copy_to_clipboard() {
     return 1
 }
 
+# 비밀값(비밀번호·키 파일 Base64 등)을 클립보드에 복사한다 — copy_secret_to_clipboard <값>
+#   (Alt+H 서버 비밀번호·명령 팔레트 Base64 변환이 씀). WSL 에서는 Windows 클립보드 기록(Win+V)·클라우드 동기화에 남지 않게 한다.
+# ● clip.exe 는 일반 텍스트로 넣어 지워도 Win+V 기록·동기화에 남았다. Windows 는 비밀번호 관리자용으로
+#   ExcludeClipboardContentFromMonitorProcessing(있으면 기록·동기화 제외)과 CanIncludeInClipboardHistory /
+#   CanUploadToCloudClipboard(DWORD 0) 형식을 정해 두었으므로, PowerShell 로 이 형식을 함께 넣어 복사한다.
+#   비밀번호는 명령 인자가 아니라 표준 입력으로 넘긴다(프로세스 목록 노출 방지). SetDataObject(…, $true) 라야
+#   PowerShell 이 끝난 뒤에도 클립보드에 남는다. PowerShell 이 없거나 실패하면 일반 복사(copy_to_clipboard)로 넘어간다.
+# ● 리눅스 네이티브는 데스크톱마다 다른 비표준 표시라 일반 복사만 한다(지우기 타이머·종료 시 비움은 같음).
+copy_secret_to_clipboard() {
+    local _ps
+    if $IS_WSL && _ps=$(command -v powershell.exe); then
+        if printf '%s' "$1" | "$_ps" -NoProfile -NonInteractive -STA -Command '
+            $ErrorActionPreference = "Stop"
+            [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+            Add-Type -AssemblyName System.Windows.Forms
+            $t = [Console]::In.ReadToEnd()
+            $d = New-Object System.Windows.Forms.DataObject
+            $d.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $t)
+            $zero = [byte[]](0, 0, 0, 0)
+            $d.SetData("ExcludeClipboardContentFromMonitorProcessing", (New-Object System.IO.MemoryStream(,$zero)))
+            $d.SetData("CanIncludeInClipboardHistory", (New-Object System.IO.MemoryStream(,$zero)))
+            $d.SetData("CanUploadToCloudClipboard", (New-Object System.IO.MemoryStream(,$zero)))
+            [System.Windows.Forms.Clipboard]::SetDataObject($d, $true)
+        ' >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    copy_to_clipboard "$1"
+}
+
 # 클립보드를 즉시 비웁니다.
 clear_clipboard() {
     copy_to_clipboard "" >/dev/null 2>&1 || true

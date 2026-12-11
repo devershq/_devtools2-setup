@@ -31,7 +31,7 @@
 #   DT2_KEEP_ACCOUNT=y|n      계정 사용 질문의 답
 #   BW_DEFAULT_PAT_ITEM=이름  GitHub PAT 가 든 Bitwarden 항목 (기본 github.com-main, 사용자 지정 필드 "PAT")
 #   DT2_SETUP_REF=브랜치      이 저장소의 다른 브랜치·커밋으로 시험할 때 (기본 main)
-#   DT2_KEEP_ACCOUNT_OUT=파일 정한 계정 사용(y/n)과 입력한 Bitwarden 항목 이름을 이 파일에 씀 (Windows install.ps1 이 씀)
+#   DT2_KEEP_ACCOUNT_OUT=파일 정한 계정 사용(keep=y|n)과 입력한 Bitwarden 항목 이름(item=…)을 이 파일에 씀 (Windows install.ps1 이 씀)
 #   DT2_SETUP_CLONE_ONLY=1    저장소 준비까지만 하고 끝냄 (Windows install.ps1 이 씀 — 리눅스 설치 단계는
 #                             Windows 쪽 설치 스크립트가 임시 sudo 와 함께 순서대로 실행)
 #
@@ -434,9 +434,11 @@ _hand_off_account() {
     # 여기서 입력한 Bitwarden 항목 이름을 이어지는 설치 단계(Step 3 GitHub 로그인 연결)의 기본값으로 넘김
     #   (기본값이 아닌 항목을 썼으면 "다른 계정 PAT 로 바꾸시겠습니까?" 다음의 항목 이름 질문 기본값도 그 이름이 되도록)
     [ -n "${BW_GH_ITEM:-}" ] && export BW_DEFAULT_PAT_ITEM="$BW_GH_ITEM"
-    # Windows install.ps1 이 이어지는 설치 단계에 넘기도록 결정(1줄: y/n)과 항목 이름(2줄, 없으면 빈 줄)을 파일로 돌려줌
+    # Windows install.ps1 이 이어지는 설치 단계에 넘기도록 결정(keep=y|n)과 항목 이름(item=…, 없으면 빈 값)을 파일로 돌려줌
+    #   줄 순서가 아니라 머리말로 읽게 합니다 — install.ps1 은 wsl.exe 로 이 파일을 읽어서, wsl.exe 가 같은 출력에
+    #   경고를 내면 줄이 밀려 결정을 놓치거나 항목 이름에 y/n 이 들어갔습니다.
     if [ -n "${DT2_KEEP_ACCOUNT_OUT:-}" ]; then
-        printf '%s\n%s\n' "$KEEP" "${BW_GH_ITEM:-}" >"$DT2_KEEP_ACCOUNT_OUT" 2>/dev/null || print_warn "계정 사용 결정을 기록하지 못했습니다: $DT2_KEEP_ACCOUNT_OUT"
+        printf 'keep=%s\nitem=%s\n' "$KEEP" "${BW_GH_ITEM:-}" >"$DT2_KEEP_ACCOUNT_OUT" 2>/dev/null || print_warn "계정 사용 결정을 기록하지 못했습니다: $DT2_KEEP_ACCOUNT_OUT"
     fi
     return 0
 }

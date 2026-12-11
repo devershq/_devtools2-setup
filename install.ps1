@@ -56,6 +56,16 @@ function Exit-Devtools2Setup([int]$Code) {
     exit $Code
 }
 
+# --- 32비트 PowerShell("Windows PowerShell (x86)")에서 실행하면 멈춤 ---
+#   64비트 Windows 의 32비트 프로그램은 System32 가 SysWOW64 로 바뀌어 wsl.exe 를 찾지 못하고("Windows 10 2004 이상 필요"라는
+#   틀린 안내로 끝남), 32비트 dism.exe 는 64비트 Windows 의 기능을 켜지 못합니다. 승격 창도 32비트로 뜹니다.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    Write-Fail "32비트 PowerShell(x86)에서 실행했습니다. DevTools2 설치는 64비트 PowerShell 이 필요합니다."
+    Write-Info "시작 메뉴에서 'Windows PowerShell'(x86 이 붙지 않은 것) 또는 'PowerShell 7' 을 열어 같은 명령을 다시 실행하세요."
+    Pause-Script
+    Exit-Devtools2Setup 1
+}
+
 # ==============================================================================
 # [Step 0] 관리자 권한 확인 및 재실행
 # ==============================================================================
@@ -474,21 +484,29 @@ if (-not (Test-Path $wslExePath)) {
 
 # 2. wsl --version 으로 WSL 엔진 설치 여부 확인
 # (WSL 미설치/인박스 환경에서는 wsl --version 이 무한 대기하거나 오래 멈출 수 있으므로 5초 타임아웃을 적용합니다)
-$versionProc = Start-Process wsl.exe -ArgumentList "--version" -PassThru -NoNewWindow `
-    -RedirectStandardOutput "$env:TEMP\wsl_version_check.txt" `
-    -RedirectStandardError "$env:TEMP\wsl_version_error.txt" `
-    -ErrorAction SilentlyContinue
-# 설계 원칙 7번(ExitCode $null 트랩): Handle 을 미리 열지 않으면 PS 5.1 에서 아래 ExitCode 가 항상 $null 이 되어
-# 설치된 WSL 도 "미설치"로 판정됩니다(실측: PS 5.1.26100 에서 wsl --version 정상 종료 후 ExitCode = $null).
-# 그러면 매번 wsl --install 을 다시 실행하고, 5-1번(최신 버전 유지)도 건너뛰게 됩니다.
-if ($versionProc) { $null = $versionProc.Handle }
+#   ● 5초 안에 끝나지 않으면 한 번 더 30초까지 기다려 봅니다 — 부팅 직후처럼 WSL 서비스가 늦게 뜨면 설치돼 있어도 5초를 넘겨,
+#     예전에는 "미설치"로 보고 wsl --install 을 다시 실행했고 5-1번(다른 계정 WSL 확인·최신 버전 유지)도 건너뛰었습니다.
+#     정말 멈추는 미설치 환경은 이 30초만 더 기다린 뒤 지금처럼 설치로 넘어갑니다.
+foreach ($versionTimeout in @(5, 30)) {
+    $versionProc = Start-Process wsl.exe -ArgumentList "--version" -PassThru -NoNewWindow `
+        -RedirectStandardOutput "$env:TEMP\wsl_version_check.txt" `
+        -RedirectStandardError "$env:TEMP\wsl_version_error.txt" `
+        -ErrorAction SilentlyContinue
+    # 설계 원칙 7번(ExitCode $null 트랩): Handle 을 미리 열지 않으면 PS 5.1 에서 아래 ExitCode 가 항상 $null 이 되어
+    # 설치된 WSL 도 "미설치"로 판정됩니다(실측: PS 5.1.26100 에서 wsl --version 정상 종료 후 ExitCode = $null).
+    # 그러면 매번 wsl --install 을 다시 실행하고, 5-1번(최신 버전 유지)도 건너뛰게 됩니다.
+    if ($versionProc) { $null = $versionProc.Handle }
 
-Wait-WithSpinner -Message "WSL 엔진 버전 확인 중" -Condition {
-    return (-not $versionProc) -or $versionProc.HasExited
-} -MaxTimeoutSeconds 5 | Out-Null
+    $versionMsg = if ($versionTimeout -eq 5) { "WSL 엔진 버전 확인 중" } else { "WSL 이 응답하지 않아 조금 더 기다리는 중" }
+    Wait-WithSpinner -Message $versionMsg -Condition {
+        return (-not $versionProc) -or $versionProc.HasExited
+    } -MaxTimeoutSeconds $versionTimeout | Out-Null
 
-if ($versionProc -and -not $versionProc.HasExited) {
-    try { $versionProc | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+    if ($versionProc -and -not $versionProc.HasExited) {
+        try { $versionProc | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+        continue
+    }
+    break
 }
 
 $isWslEngineInstalled = ($versionProc -and $versionProc.HasExited -and $versionProc.ExitCode -eq 0)
@@ -696,6 +714,17 @@ if ($isWslEngineInstalled -and -not $isUpdateRequired) {
         #   vmmemWSL 은 가상 머신(계정)마다 하나이고 관리자 없이 다른 계정 것도 보입니다. 내 배포판이 실행 중이면 내 것 하나를 뺍니다.
         #   wsl --update 는 PC 전체에 하나인 WSL 서비스를 교체하므로 다른 계정 WSL 도 끊길 수 있어, 있으면 기본값 N 으로 묻습니다.
         $otherWslVmCount = @(Get-Process -Name vmmemWSL -ErrorAction SilentlyContinue).Count
+        # 내 배포판이 모두 꺼졌어도 내 가상 머신은 잠시(vmIdleTimeout, 기본 60초) 남아 있어, 예전에는 그것을 다른 계정 WSL 로 세어
+        #   거짓 경고와 함께 업데이트를 건너뛰었습니다(기본 N). 실행 중인 내 배포판이 없으면(끊길 작업 없음) 내 가상 머신을 먼저 끄고 다시 셉니다.
+        #   wsl --shutdown 은 이 계정의 WSL 만 끕니다(다른 계정 WSL 은 그대로).
+        if ($runningCheckOk -and $runningDistros.Count -eq 0 -and $otherWslVmCount -gt 0) {
+            wsl.exe --shutdown 2>$null | Out-Null
+            for ($i = 0; $i -lt 10; $i++) {
+                Start-Sleep -Seconds 1
+                $otherWslVmCount = @(Get-Process -Name vmmemWSL -ErrorAction SilentlyContinue).Count
+                if ($otherWslVmCount -eq 0) { break }
+            }
+        }
         if ($runningDistros.Count -gt 0) { $otherWslVmCount-- }
 
         $doWslUpdate = $true
@@ -1485,10 +1514,15 @@ Write-Step "[저장소] GitHub 계정 확인 및 DevTools2 저장소 받기 (WSL
 wsl.exe -d $wslName --exec env "DT2_KEEP_ACCOUNT=$keepAccount" "DT2_KEEP_ACCOUNT_OUT=$keepOutFile" "DT2_SETUP_REF=$($env:DT2_SETUP_REF)" DT2_SETUP_CLONE_ONLY=1 `
     bash -c "set -o pipefail; curl -fsSL '$SETUP_RAW/install.sh' | bash"
 $syncExit = $LASTEXITCODE
-# 1줄: 계정 사용(y/n), 2줄: 입력한 Bitwarden 항목 이름(없으면 빈 줄 — 이어지는 Step 3 의 기본 항목으로 넘김)
-$keepLines = @((wsl.exe -d $wslName --exec cat $keepOutFile 2>$null | Out-String) -split "`r?`n")
-$keepResult = ([string]$keepLines[0]).Trim()
-$patItem = if ($keepLines.Count -gt 1) { ([string]$keepLines[1]).Trim() } else { '' }
+# keep=계정 사용(y/n), item=입력한 Bitwarden 항목 이름(없으면 빈 값 — 이어지는 Step 3 의 기본 항목으로 넘김)
+#   줄 순서가 아니라 머리말로 고릅니다: wsl.exe 가 같은 출력에 경고(프록시·네트워크 설정 안내 등)를 내면 줄이 밀립니다.
+$keepLines = @((wsl.exe -d $wslName --exec cat $keepOutFile 2>$null | Out-String) -split "`r?`n" | ForEach-Object { ($_ -replace "`0", "").Trim() })
+$keepResult = ''
+$patItem = ''
+foreach ($kl in $keepLines) {
+    if ($kl.StartsWith('keep=')) { $keepResult = $kl.Substring(5).Trim() }
+    elseif ($kl.StartsWith('item=')) { $patItem = $kl.Substring(5).Trim() }
+}
 if ($patItem) { $env:BW_DEFAULT_PAT_ITEM = $patItem }
 wsl.exe -d $wslName --exec rm -f $keepOutFile 2>$null | Out-Null
 if ($syncExit -eq 130) {

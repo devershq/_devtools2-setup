@@ -762,11 +762,13 @@ function Invoke-WithSpinner {
 # 사용법: $isRunning = Test-WslDistroRunning "devtools2"
 function Test-WslDistroRunning {
     param([string]$Distro)
-    $raw   = wsl.exe -l -v 2>$null
-    $lines = $raw -split "`r?`n" | ForEach-Object { $_ -replace "`0", "" }
-    # 배포판 이름은 단어 단위로 정확히 비교합니다("devtools2" 가 "devtools2-old" 에 매치되지 않도록).
-    $namePattern = '(^|\s)\*?\s*' + [regex]::Escape($Distro) + '\s'
-    return [bool]($lines | Where-Object { $_ -match $namePattern -and $_ -match 'Running' })
+    # 실행 중인 배포판 이름만 받아(--running --quiet) 이름 전체가 같은지 봅니다.
+    #   예전에는 wsl -l -v 의 상태 글자 "Running" 을 찾았는데, 상태 글자는 Windows 언어에 따라 바뀔 수 있어
+    #   그때는 실행 중이어도 늘 거짓이 됐습니다. 이름만 비교하면 언어와 무관합니다.
+    # 배포판 이름은 줄 전체로 정확히 비교합니다("devtools2" 가 "devtools2-old" 에 매치되지 않도록).
+    $raw   = wsl.exe --list --running --quiet 2>$null
+    $lines = $raw -split "`r?`n" | ForEach-Object { ($_ -replace "`0", "").Trim() }
+    return [bool]($lines | Where-Object { $_ -eq $Distro })
 }
 
 # wsl --shutdown 을 실행한 뒤 지정한 디스트로가 완전히 Stopped 될 때까지 스피너로 대기한다.
