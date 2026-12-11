@@ -525,6 +525,23 @@ check "Win+V 기록 켜짐 → 기록 제외 복사(PowerShell)" 'grep -q PS-COP
 out=$(clip_mode "reg.exe() { return 1; }")
 check "설정을 읽지 못함 → 기록 제외 복사(안전한 쪽)" 'grep -q PS-COPY <<<"$out"' "$out"
 
+# 리눅스: Wayland + --sensitive 지원 wl-copy 일 때만 비밀값 표시, 그 밖(옛 wl-copy·데스크톱 없는 서버)은 예전 그대로
+lnx_clip() {
+    run "IS_WSL=false
+$1
+copy_secret_to_clipboard secret-value; echo rc=\$?"
+    cat "$T/clip.log" 2>/dev/null; rm -f "$T/clip.log"
+}
+#   xclip·xsel 도 가짜로 — 진짜 도구로 넘어가 이 PC 의 클립보드를 건드리지 않게
+fake_wl() { echo "wl-copy() { if [ \"\${1:-}\" = --help ]; then echo '$1'; return 0; fi; cat >/dev/null; echo \"WL \$*\" >>'$T/clip.log'; }
+xclip() { cat >/dev/null; echo XCLIP >>'$T/clip.log'; }; xsel() { cat >/dev/null; echo XSEL >>'$T/clip.log'; }"; }
+out=$(lnx_clip "WAYLAND_DISPLAY=wayland-0; $(fake_wl '  -o, --sensitive   Hint that the data is sensitive')")
+check "리눅스 Wayland + wl-copy 2.3.0 이상 → --sensitive(비밀값 표시)로 복사" 'grep -q "^WL --sensitive$" <<<"$out" && grep -q rc=0 <<<"$out"' "$out"
+out=$(lnx_clip "WAYLAND_DISPLAY=wayland-0; $(fake_wl '  -t, --type mime/type')")
+check "리눅스 옛 wl-copy(--sensitive 없음) → 예전처럼 일반 복사" 'grep -q "^WL $" <<<"$out" && ! grep -q -- --sensitive <<<"$out" && grep -q rc=0 <<<"$out"' "$out"
+out=$(lnx_clip "unset WAYLAND_DISPLAY; $(fake_wl '  -o, --sensitive')")
+check "리눅스 데스크톱 없음(WAYLAND_DISPLAY 없음) → --sensitive 를 시도하지 않음" '! grep -q -- --sensitive <<<"$out"' "$out"
+
 echo ""
 echo "▶ 내려받기 실패 이유 표시 (download_with_progress)"
 # curl 의 실패 이유("curl: (6) …")가 진행 막대 처리에 버려지지 않고 오류 출력에 남는가 — 가짜 curl 로 네트워크 없이

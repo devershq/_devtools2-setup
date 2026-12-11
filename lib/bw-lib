@@ -150,7 +150,11 @@ _dt2_clipboard_history_on() {
 #   CanUploadToCloudClipboard(DWORD 0) 형식을 정해 두었으므로, PowerShell 로 이 형식을 함께 넣어 복사한다.
 #   비밀번호는 명령 인자가 아니라 표준 입력으로 넘긴다(프로세스 목록 노출 방지). SetDataObject(…, $true) 라야
 #   PowerShell 이 끝난 뒤에도 클립보드에 남는다. PowerShell 이 없거나 실패하면 일반 복사(copy_to_clipboard)로 넘어간다.
-# ● 리눅스 네이티브는 데스크톱마다 다른 비표준 표시라 일반 복사만 한다(지우기 타이머·종료 시 비움은 같음).
+# ● 리눅스 네이티브: 클립보드 기록 프로그램(KDE Klipper·cliphist 등)이 따르는 비밀값 표시(x-kde-passwordManagerHint=secret)를
+#   wl-copy 2.3.0 이상의 --sensitive 로 함께 넣는다. 지원 여부는 --help 로 확인한다(버전 번호보다 확실 — pass 와 같은 방식).
+#   Wayland 세션(WAYLAND_DISPLAY)일 때만 시도하므로 데스크톱 없는 서버·SSH 접속은 예전과 똑같이 동작한다.
+#   wl-copy 가 옛 버전(Ubuntu 26.04 는 2.2.1)이거나 X11 세션이면(xclip·xsel 은 형식을 하나만 넣을 수 있음) 일반 복사만 한다.
+#   표시를 무시하는 기록 프로그램도 있다. 지우기 타이머·종료 시 비움은 어느 경우나 같다.
 # ● Win+V 기록이 꺼져 있으면(Windows 기본값) 제외할 기록이 없으므로 PowerShell 을 띄우지 않고 일반 복사만 한다
 #   (PowerShell 복사는 약 2.4초, 설정 확인은 약 0.1초 — 실측). 클라우드 동기화도 기록이 켜져 있어야 동작한다.
 #   설정은 복사할 때마다 확인하므로 나중에 Win+V 를 켜도 바로 제외해 복사한다.
@@ -171,6 +175,15 @@ copy_secret_to_clipboard() {
             [System.Windows.Forms.Clipboard]::SetDataObject($d, $true)
         ' >/dev/null 2>&1; then
             return 0
+        fi
+    fi
+    if ! $IS_WSL && [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy &>/dev/null; then
+        local _help
+        # 변수로 받은 뒤 검사 — 파이프로 grep -q 에 넘기면 grep 이 먼저 끝나 pipefail 에서 실패로 보일 수 있음
+        _help=$(wl-copy --help 2>&1)
+        if grep -qw -- '--sensitive' <<<"$_help"; then
+            # stdout 은 /dev/null — 백그라운드에 남는 wl-copy 가 $(…) 호출을 붙잡지 않게(copy_to_clipboard 와 같음)
+            printf '%s' "$1" | wl-copy --sensitive >/dev/null 2>&1 && return 0
         fi
     fi
     copy_to_clipboard "$1"
