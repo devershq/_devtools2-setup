@@ -291,10 +291,15 @@ check "없으면 clone" '[ -d "$T/dt2/.git" ]' "$out"
 git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
 out=$(run "KEEP=n; BW_GH_USER=u; BW_GH_PAT=p; DT2_DIR='$T/dt2'; DT2_REPO_URL='$src'; _sync_repo")
 check "있으면 최신으로 fast-forward" '[ "$(git -C "$T/dt2" log -1 --format=%s)" = two ]' "$out"
+# 커밋하지 않은 수정: 원격 변경과 다른 파일이면 받고 수정은 남김, 같은 파일이면 git 이 막아 그대로(수정도 그대로)
 echo x >"$T/dt2/local.txt" && git -C "$T/dt2" add local.txt
-git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m three
+echo s >"$src/shared.txt" && git -C "$src" add shared.txt && git -C "$src" -c user.name=t -c user.email=t@t commit -q -m three
 out=$(run "KEEP=n; BW_GH_USER=u; BW_GH_PAT=p; DT2_DIR='$T/dt2'; DT2_REPO_URL='$src'; _sync_repo")
-check "고친 파일이 있으면 맞추지 않음" '[ "$(git -C "$T/dt2" log -1 --format=%s)" = two ] && grep -q "커밋하지 않은 변경" <<<"$out"' "$out"
+check "고친 파일이 원격 변경과 겹치지 않으면 최신으로 맞추고 수정은 남김" '[ "$(git -C "$T/dt2" log -1 --format=%s)" = three ] && [ "$(cat "$T/dt2/local.txt")" = x ]' "$out"
+echo mine >"$T/dt2/shared.txt"
+echo theirs >"$src/shared.txt" && git -C "$src" -c user.name=t -c user.email=t@t commit -q -am three-b
+out=$(run "KEEP=n; BW_GH_USER=u; BW_GH_PAT=p; DT2_DIR='$T/dt2'; DT2_REPO_URL='$src'; _sync_repo")
+check "고친 파일이 원격 변경과 겹치면 맞추지 않고 수정도 그대로" '[ "$(git -C "$T/dt2" log -1 --format=%s)" = three ] && [ "$(cat "$T/dt2/shared.txt")" = mine ] && grep -q "같은 파일" <<<"$out"' "$out"
 git -C "$T/dt2" reset -q --hard && git -C "$T/dt2" clean -qfd
 sub="$T/sub"; git init -q -b main "$sub" && echo a >"$sub/a.sh" && git -C "$sub" add a.sh && git -C "$sub" -c user.name=t -c user.email=t@t commit -qm s
 git -C "$src" -c protocol.file.allow=always submodule add -q "$sub" public >/dev/null 2>&1 && git -C "$src" -c user.name=t -c user.email=t@t commit -qm four

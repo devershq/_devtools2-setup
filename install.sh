@@ -384,7 +384,10 @@ _git() {
 }
 
 # ── _devtools2 저장소 준비 ───────────────────────────────────────────────────
-# 이미 있으면: 고친 파일이 없고 main 에 있을 때만 최신으로 fast-forward (설치 Step 0 의 규칙과 같음)
+# 이미 있으면: main 에 있을 때 최신으로 fast-forward (설치 스크립트 setup-devtools2.sh 시작 확인과 같은 규칙)
+#   커밋하지 않은 수정이 있어도 받습니다: merge --ff-only 는 원격에서 바뀐 파일과 로컬 수정이 겹치면 아무것도 바꾸지 않고
+#   멈추므로 로컬 수정은 지워지지 않습니다(겹치지 않으면 받고 수정은 그대로 남음). 로컬 커밋이 원격과 갈라졌으면
+#   fast-forward 가 안 돼 기존 버전으로 진행합니다(merge 커밋·rebase·stash 는 자동으로 하지 않음).
 # 없으면: 폴더를 만들어 현재 사용자 소유로 두고 clone (Git 저장소가 아닌 폴더는 .bak.<시각> 으로 옮김)
 _sync_repo() {
     if [ -d "$DT2_DIR/.git" ]; then
@@ -397,16 +400,16 @@ _sync_repo() {
             return 0
         fi
         _branch=$(git -C "$DT2_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-        # submodule(setup/) 안의 작업 트리 변화(설치 Step 0 의 chmod 등)는 무시합니다 — submodule 은 아래 update 가 맞춥니다.
-        if ! git -C "$DT2_DIR" diff --quiet --ignore-submodules=dirty 2>/dev/null \
-            || ! git -C "$DT2_DIR" diff --staged --quiet --ignore-submodules=dirty 2>/dev/null; then
-            print_warn "$DT2_DIR 에 커밋하지 않은 변경이 있어 최신으로 맞추지 않고 그대로 진행합니다."
-        elif [ "$_branch" != main ]; then
+        # submodule(setup/) 안의 작업 트리 변화(설치 Step 0 의 chmod 등)는 merge 가 건드리지 않습니다 — submodule 은 아래 update 가 맞춥니다.
+        if [ "$_branch" != main ]; then
             print_warn "$(dt2_josa "$DT2_DIR" 이) main 이 아닌 '${_branch:-분리된 HEAD}' 에 있어 최신으로 맞추지 않고 그대로 진행합니다."
-        elif _git -C "$DT2_DIR" fetch --quiet origin && git -C "$DT2_DIR" merge --ff-only --quiet origin/main; then
+        elif ! _git -C "$DT2_DIR" fetch --quiet origin; then
+            print_warn "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞추지 못했습니다 (원격에서 받기 실패). 기존 버전으로 진행합니다."
+        elif git -C "$DT2_DIR" merge --ff-only --quiet origin/main >/dev/null 2>&1; then
             print_done "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞췄습니다: $(git -C "$DT2_DIR" rev-parse --short HEAD)"
         else
-            print_warn "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞추지 못했습니다 (받기 실패 또는 로컬 커밋이 갈라짐). 기존 버전으로 진행합니다."
+            print_warn "$(dt2_josa "$DT2_DIR" 을) 최신으로 맞추지 못했습니다 (커밋하지 않은 수정이 원격 변경과 같은 파일이거나 로컬 커밋이 원격과 갈라짐). 기존 버전으로 진행합니다."
+            print_warn "  정리한 뒤 받으려면: git -C $DT2_DIR status  → 커밋·되돌리기 후 git -C $DT2_DIR pull"
         fi
         _git -C "$DT2_DIR" submodule update --init --recursive --quiet \
             || print_warn "submodule 을 맞추지 못했습니다."
