@@ -528,6 +528,13 @@ _bw_drop_stale_session_file() {
     _saved=""
 }
 
+# bw 명령의 오류 출력이 세션 문제(로그아웃·잠김·만료)면 안내하고 저장된 세션을 지움: <오류 출력 파일> [<덧붙일 안내>]
+_bw_report_session_error() {
+    grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$1" || return 0
+    echo "❌ Bitwarden 세션이 만료되었습니다.${2:-}" >&2
+    _bw_drop_stale_session_file
+}
+
 # ── 폴더명으로 일치하는 폴더 ID 목록 반환 (공백 구분) ─────────────────────────
 # 인수: $1 = 폴더명 (정확 일치)
 # 출력: 폴더 ID 목록 (공백 구분) → 일치 없으면 빈 문자열
@@ -540,10 +547,7 @@ bw_get_folder_ids() {
     _RC=$?
 
     if [ $_RC -ne 0 ]; then
-        if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
-            echo "❌ Bitwarden 세션이 만료되었습니다." >&2
-            _bw_drop_stale_session_file
-        fi
+        _bw_report_session_error "$_ERR_FILE"
         rm -f "$_ERR_FILE"
         return 1
     fi
@@ -600,10 +604,7 @@ bw_get_items_by_folder_ids() {
         _ITEMS=$(bw list items --folderid "$_FID" </dev/null 2>"$_ERR_FILE")
         _RC=$?
         if [ $_RC -ne 0 ]; then
-            if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
-                echo "❌ Bitwarden 세션이 만료되었습니다." >&2
-                _bw_drop_stale_session_file
-            fi
+            _bw_report_session_error "$_ERR_FILE"
             rm -f "$_ERR_FILE"
             return 1
         fi
@@ -755,10 +756,7 @@ _bw_search_raw() {
     _RAW=$(bw list items --search "$_ITEM_NAME" </dev/null 2>"$_ERR_FILE")
     _RC=$?
     if [ $_RC -ne 0 ]; then
-        if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$_ERR_FILE"; then
-            echo "❌ Bitwarden 세션이 만료되었습니다. 다시 실행해주세요." >&2
-            _bw_drop_stale_session_file
-        fi
+        _bw_report_session_error "$_ERR_FILE" " 다시 실행해주세요."
         rm -f "$_ERR_FILE"
         return 1
     fi

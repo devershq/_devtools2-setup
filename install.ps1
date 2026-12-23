@@ -894,6 +894,40 @@ function Get-Dt2ForeignWriters {
     return ,$found
 }
 
+# Ubuntu 공식 배포 서버에서 WSL 이미지(.wsl) 찾기 — Microsoft 목록을 못 받았을 때 씀
+#   출력: @{ Ver = "26.04"; Url; Sha256 } 를 최신 LTS 부터 $Keep 개 (하나도 못 찾으면 없음)
+#   ● 이미지 주소와 SHA256 은 버전 폴더의 SHA256SUMS 에서 함께 읽고, 그 버전에서 가장 새 이미지(26.04.1 등)를 고릅니다.
+function Get-Dt2UbuntuReleaseImages {
+    param([bool]$Arm64, [int]$Keep = 3)
+    $relArch = if ($Arm64) { "arm64" } else { "amd64" }
+    $relBase = if ($Arm64) { "https://cdimage.ubuntu.com/releases" } else { "https://releases.ubuntu.com" }
+    $relVers = @()
+    try {
+        $relHtml = [string](Invoke-RestMethod -Uri "$relBase/" -TimeoutSec 15 -ErrorAction Stop)
+        foreach ($m in [regex]::Matches($relHtml, 'href="(\d+)\.04/"')) {
+            if (([int]$m.Groups[1].Value % 2) -eq 0) { $relVers += "$($m.Groups[1].Value).04" }   # 짝수 연도 .04 = LTS
+        }
+    } catch { Write-Verbose "Ubuntu 배포 목록 조회 실패: $_" }
+    # 목록을 못 읽으면 알려진 LTS 로 확인
+    if ($relVers.Count -eq 0) { $relVers = @("26.04", "24.04", "22.04") }
+    $relFound = 0
+    foreach ($ver in @($relVers | Sort-Object { [System.Version]$_ } -Descending -Unique)) {
+        if ($relFound -ge $Keep) { break }
+        $relDir = if ($Arm64) { "$relBase/$ver/release" } else { "$relBase/$ver" }
+        try { $relSums = [string](Invoke-RestMethod -Uri "$relDir/SHA256SUMS" -TimeoutSec 15 -ErrorAction Stop) } catch { continue }
+        $best = $null
+        foreach ($m in [regex]::Matches($relSums, "(?m)^([0-9a-fA-F]{64})\s+\*?(ubuntu-(\d+(?:\.\d+)+)-wsl-$relArch\.wsl)\s*$")) {
+            $imgVer = [System.Version]$m.Groups[3].Value
+            if ($null -eq $best -or $imgVer -gt $best.ImgVer) {
+                $best = @{ ImgVer = $imgVer; File = $m.Groups[2].Value; Sha256 = $m.Groups[1].Value.ToLower() }
+            }
+        }
+        if ($null -eq $best) { continue }
+        $relFound++
+        [pscustomobject]@{ Ver = $ver; Url = "$relDir/$($best.File)"; Sha256 = $best.Sha256 }
+    }
+}
+
 # 배포판을 새로 만드는 경우에만 Step 2~3-5(경로 선택·다운로드·import·계정 구성)를 실행합니다.
 # [설계 원칙 / Rationale]
 #   ● 이 단계들은 Install-NewDevtools2Distro 함수로 묶고, 새 설치일 때만 아래에서 호출합니다.
@@ -1062,7 +1096,9 @@ function Install-NewDevtools2Distro {
         #   ● 각 이미지의 다운로드 URL 과 SHA256 이 함께 들어 있어 아래 무결성 검증에 그대로 씁니다.
         #   ● LTS(짝수 연도 .04)만, 최신 LTS 부터 3개($ltsKeep)만 보여 주며 1번(최신 LTS)이 기본값입니다.
         #     설치 후 문제가 있으면 이전 LTS 를 골라 다시 설치하면 됩니다.
-        # [2순위 폴백] 공식 목록 조회에 실패하면 아래의 기존 방식(cloud-images 탐지)을 그대로 씁니다:
+        # [2순위 폴백] 공식 목록 조회에 실패하면 releases.ubuntu.com(arm64 는 cdimage.ubuntu.com)에서 버전·이미지·SHA256 을
+        #   찾습니다(Get-Dt2UbuntuReleaseImages). 26.04 부터는 cloud-images 에 없어 이 단계가 없으면 24.04 까지만 보였습니다.
+        # [3순위 폴백] 그것도 실패하면 아래의 기존 방식(cloud-images 탐지)을 그대로 씁니다:
         # cloud-images.ubuntu.com/wsl/releases/ 에서 사용 가능한 LTS 버전을
         # 런타임에 자동 탐지합니다. 각 버전의 /current/ 디렉터리에서 rootfs
         # 파일명을 파싱하여 codename(noble, jammy 등)을 추출합니다.
@@ -1075,7 +1111,7 @@ function Install-NewDevtools2Distro {
         $isArm64 = ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64)
         $arch = if ($isArm64) { "arm64" } else { "amd64" }
 
-        # 버전("26.04") → @{ Ver; Url; Sha256 } (Microsoft 공식 목록에서 찾은 이미지)
+        # 버전("26.04") → @{ Ver; Url; Sha256 } (Microsoft 공식 목록 또는 Ubuntu 공식 배포 서버에서 찾은 이미지)
         $msDistros = [ordered]@{}
         try {
             $distInfo = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/microsoft/WSL/master/distributions/DistributionInfo.json" -TimeoutSec 15 -ErrorAction Stop
@@ -1095,12 +1131,16 @@ function Install-NewDevtools2Distro {
                 $msDistros[$f.Ver] = $f
             }
         } catch {
-            Write-Warn "Microsoft 공식 WSL 배포판 목록 조회에 실패했습니다. Canonical cloud-images 목록으로 확인합니다."
+            Write-Warn "Microsoft 공식 WSL 배포판 목록 조회에 실패했습니다. Ubuntu 공식 배포 서버에서 확인합니다."
+        }
+        if ($msDistros.Count -eq 0) {
+            foreach ($f in @(Get-Dt2UbuntuReleaseImages -Arm64 $isArm64 -Keep $ltsKeep)) { $msDistros[$f.Ver] = $f }
         }
 
         if ($msDistros.Count -gt 0) {
             $availableVersions = @($msDistros.Keys)
         } else {
+            # 여기서는 cloud-images 에 이미지가 있는 버전만 고를 수 있습니다(26.04 이후는 없음 — 목록에 넣어도 내려받지 못함)
             $availableVersions = @()
             try {
                 $releasesHtml = Invoke-RestMethod -Uri "https://cloud-images.ubuntu.com/wsl/releases/" -TimeoutSec 15 -ErrorAction Stop

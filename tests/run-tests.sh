@@ -56,6 +56,25 @@ if (\$IsWindows -eq \$false) { 'Get-CimInstance', 'Get-WindowsOptionalFeature', 
 @(([string][char]0x3000 + ' a b  '), ([string][char]27 + '[23;8~abc'), ([string][char]0x200B + 'x' + [string][char]0xFEFF + 'y')) | ForEach-Object { '[' + (ConvertTo-Dt2CleanInput \$_) + ']' }
 " 2>&1 | tr -d '\r' | tr '\n' ' ')
     check "Windows 입력값 정리: 앞뒤·전각 공백, Esc 신호, 폭 없는 공백·BOM ($PS_BIN)" '[ "$out" = "[a b] [abc] [xy] " ]' "$out"
+    # Microsoft 목록을 못 받았을 때 쓰는 Ubuntu 공식 배포 서버 목록(가짜 응답): LTS 만, 그 버전의 가장 새 이미지와 SHA256
+    out=$(timeout 60 "$PS_BIN" -NoProfile -Command "
+\$t = [IO.File]::ReadAllText((Join-Path '$PS_ROOT' 'install.ps1'), [Text.UTF8Encoding]::new(\$false))
+\$a = [System.Management.Automation.Language.Parser]::ParseInput(\$t, [ref]\$null, [ref]\$null)
+. ([scriptblock]::Create((\$a.Find({ \$args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and \$args[0].Name -eq 'Get-Dt2UbuntuReleaseImages' }, \$true)).Extent.Text))
+\$script:list = \$true
+function Invoke-RestMethod { param(\$Uri, \$TimeoutSec, \$ErrorAction)
+    if (\$Uri -notlike '*/SHA256SUMS') { if (\$script:list) { return '<a href=\"24.04/\"><a href=\"25.04/\"><a href=\"26.04.1/\"><a href=\"26.04/\"><a href=\"26.10/\">' }; throw 'x' }
+    if (\$Uri -notmatch '/(2[46]\.04)/') { throw 'x' }
+    \$v = \$Matches[1]; \$r = if (\$Uri -like '*cdimage*') { 'arm64' } else { 'amd64' }
+    (('a' * 64) + \" *ubuntu-\$v-wsl-\$r.wsl\"), (('B' * 64) + \" *ubuntu-\$v.10-wsl-\$r.wsl\"), (('c' * 64) + \" *ubuntu-\$v.9-wsl-\$r.wsl\"), (('d' * 64) + \" *ubuntu-\$v.11-desktop-\$r.iso\") -join [char]10 }
+function Show(\$x) { (@(\$x) | ForEach-Object { \$_.Ver + '=' + (\$_.Url -replace '^https://', '') + '=' + \$_.Sha256.Substring(0, 2) }) -join ' ' }
+Show (Get-Dt2UbuntuReleaseImages -Arm64 \$false -Keep 1); Show (Get-Dt2UbuntuReleaseImages -Arm64 \$true)
+\$script:list = \$false; (@(Get-Dt2UbuntuReleaseImages -Arm64 \$false) | ForEach-Object { \$_.Ver }) -join ' '
+" 2>&1 | tr -d '\r')
+    want="26.04=releases.ubuntu.com/26.04/ubuntu-26.04.10-wsl-amd64.wsl=bb
+26.04=cdimage.ubuntu.com/releases/26.04/release/ubuntu-26.04.10-wsl-arm64.wsl=bb 24.04=cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.10-wsl-arm64.wsl=bb
+26.04 24.04"
+    check "Ubuntu 버전 목록(Microsoft 목록 실패 때): 26.04 포함 LTS 의 가장 새 이미지·SHA256 ($PS_BIN)" '[ "$out" = "$want" ]' "$out"
 else
     echo "  SKIP  pwsh 없음 (PowerShell 검사)"
 fi
@@ -70,6 +89,18 @@ source '$ROOT/lib/bw-lib'
 _sudo() { \"\$@\"; }; dt2_sudo_auth() { :; }
 $1" 2>&1
 }
+
+echo "▶ Bitwarden 세션 오류 안내 (가짜 bw)"
+out=$(run '
+bw() { echo "Vault is locked." >&2; return 1; }; _BW_SESSION_FILE=$(mktemp)
+for c in "bw_get_folder_ids F" "bw_get_items_by_folder_ids id1" "_bw_search_raw N"; do
+    echo k >"$_BW_SESSION_FILE"; BW_SESSION=k; $c && echo "성공으로 봄"; [ -e "$_BW_SESSION_FILE" ] && echo "세션 파일이 남음"
+done
+bw() { echo "network error" >&2; return 1; }; echo k >"$_BW_SESSION_FILE"; _bw_search_raw N || echo "그 밖 $(cat "$_BW_SESSION_FILE")"; rm -f "$_BW_SESSION_FILE"')
+check "잠김·만료면 안내하고 저장된 세션을 지우며, 그 밖의 오류면 세션을 그대로 둠" '[ "$out" = "❌ Bitwarden 세션이 만료되었습니다.
+❌ Bitwarden 세션이 만료되었습니다.
+❌ Bitwarden 세션이 만료되었습니다. 다시 실행해주세요.
+그 밖 k" ]' "$out"
 mkdir -p "$T/home"
 
 echo "▶ 2. 계정 사용 질문"
