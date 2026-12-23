@@ -83,26 +83,19 @@ fi
 
 # ── 공용 질문 함수 로드 (prompt_confirm · prompt_text · prompt_key · prompt_password) ──────────────
 # 질문 색(노란색)과 기본값 색(초록색)을 설치 스크립트의 다른 질문과 같게 맞추기 위해, 직접 read -rp 로 묻지 않고
-# _common.sh 의 공용 함수를 씁니다. 설치 스크립트에서는 이미 로드되어 있고, 명령 팔레트·bw-server-manager 처럼
-# 단독으로 실행될 때만 DevTools2 저장소의 _common.sh 를 불러옵니다.
-# (DT2_TMP 를 미리 정해 두어 _common.sh 가 실행할 때마다 /tmp 에 임시 폴더를 새로 만들지 않게 합니다)
-if ! command -v prompt_confirm &>/dev/null; then
-    _bw_common="${DEVTOOLS2:-/var/opt/_devtools2}/scripts/linux/dev-env/_common.sh"
-    if [ -f "$_bw_common" ]; then
-        if [ -z "${DT2_TMP:-}" ]; then
-            DT2_TMP="${HOME:-/tmp}/.devtools2/tmp"
-            (umask 077; mkdir -p "$DT2_TMP") 2>/dev/null || DT2_TMP=""
-        fi
-        # shellcheck disable=SC1090
-        source "$_bw_common"
-    fi
-    unset _bw_common
-fi
-# _common.sh 가 없을 때(시작 스크립트 install.sh 등)는 같은 폴더의 ui-lib 을 불러옵니다(원본은 ui-lib 하나 —
-# 예전에는 normalize_tty·strip_term_escapes 를 이 파일에도 따로 두었음).
-if ! command -v prompt_confirm &>/dev/null && [ -f "$(dirname "${BASH_SOURCE[0]}")/ui-lib" ]; then
+# 같은 폴더의 ui-lib 공용 함수를 씁니다(원본은 ui-lib 하나). 설치 스크립트에서는 이미 로드되어 있고, 명령 팔레트·bw-server-manager 처럼
+# 단독으로 실행될 때만 불러옵니다. 설치용 _common.sh 의 함수(스피너·wsl.conf 수정 등)가 필요한 곳은 그때 직접 불러옵니다.
+# 함수가 있는지는 command -v 가 아니라 declare -F 로 봅니다 — command -v 는 아직 없는 함수를 PATH 의 Windows 폴더(/mnt/c)까지
+# 뒤져, WSL 에서 Alt+C·Alt+H 를 열 때마다 약 27ms 가 더 걸렸습니다(실측).
+if ! declare -F prompt_confirm >/dev/null && [ -f "$(dirname "${BASH_SOURCE[0]}")/ui-lib" ]; then
     # shellcheck source=ui-lib
     source "$(dirname "${BASH_SOURCE[0]}")/ui-lib"
+fi
+# DT2_TMP 를 미리 정해 두어, 나중에 _common.sh 를 불러오는 곳이 실행할 때마다 /tmp 에 임시 폴더를 새로 만들지 않게 합니다
+if [ -z "${DT2_TMP:-}" ]; then
+    DT2_TMP="${HOME:-/tmp}/.devtools2/tmp"
+    [ -d "$DT2_TMP" ] || (umask 077; mkdir -p "$DT2_TMP") 2>/dev/null || DT2_TMP=""
+    export DT2_TMP
 fi
 
 # ⚠️ 이 파일의 파이썬은 모두 python3 -I(격리 모드)로 실행합니다 — 볼트 데이터를 다루는데, -I 가 없으면 파이썬이 스크립트가 있는
@@ -399,7 +392,7 @@ _bw_do_unlock() {
     local _bw_try
     for _bw_try in 1 2 3; do
         # 공용 prompt_password 함수가 로드되어 있으면 사용, 없으면 자체 비영문 감지 입력 루프 실행
-        if command -v prompt_password &>/dev/null; then
+        if declare -F prompt_password >/dev/null; then
             prompt_password _MASTER_PASS "🔐 Bitwarden 마스터 비밀번호 입력 (보안 마스킹): 🔒" || return 1
         else
             while true; do
@@ -1196,7 +1189,7 @@ bw_interactive_login() {
         _try=$((_try + 1))
         _bw_login_ask_email || { _status="fail"; break; }
         _pw=""
-        if command -v prompt_password &>/dev/null; then
+        if declare -F prompt_password >/dev/null; then
             prompt_password _pw "🔐 Bitwarden 마스터 비밀번호 입력 (보안 마스킹): 🔒" || { _status="fail"; break; }
         else
             read -rsp "🔐 Bitwarden 마스터 비밀번호 입력 (보안 마스킹): 🔒 " _pw </dev/tty

@@ -481,7 +481,7 @@ download_with_progress() {
         wget -q --tries=3 --timeout=15 "$url" -O "$dest" &
         local _wget_pid=$!
         # 스피너(show_spinner)는 설치 단계의 _common.sh 에만 있어, 시작 스크립트(install.sh)에서는 없이 기다림
-        if command -v show_spinner >/dev/null 2>&1; then show_spinner "$_wget_pid"; fi
+        if declare -F show_spinner >/dev/null; then show_spinner "$_wget_pid"; fi
         wait "$_wget_pid"
         return $?
     else
