@@ -457,16 +457,30 @@ check "배포판 실행 여부는 상태 글자(Running)가 아니라 실행 중
 
 echo ""
 echo "▶ Bitwarden PAT 로 clone·저장된 PAT 확인 (bw_git_clone·bw_setup_github_auth)"
-# clone 은 이 PC 의 자격 증명 도우미를 끄고 Bitwarden PAT(askpass)만 써야 함 — 도우미가 먼저 쓰이면 저장된 만료·다른 계정 PAT 로 실패하고,
-#   성공하면 git 이 PAT 를 도우미에 저장해 "저장하시겠습니까?" 의 N 이 소용없었음. 가짜 git 으로 넘긴 인수를 봄.
+# clone 은 이 PC 의 자격 증명 도우미를 끄고 Bitwarden PAT(환경 변수를 읽는 도우미)만 써야 함 — 도우미가 먼저 쓰이면 저장된 만료·다른 계정 PAT 로 실패하고,
+#   성공하면 git 이 PAT 를 도우미에 저장해 "저장하시겠습니까?" 의 N 이 소용없었음. 가짜 git 으로 넘긴 인수를 보고,
+#   넘긴 도우미로 진짜 git 이 PAT 를 얻는지도 봄(PAT 는 인수에 없어야 함).
 mkdir -p "$T/fakegit"
-printf '#!/bin/sh\necho "$*" >> "%s/fakegit/log"\nexit 0\n' "$T" > "$T/fakegit/git"
+cat > "$T/fakegit/git" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/fakegit/log"
+[ "\$1 \$2 \$3" = "-c credential.helper= -c" ] || exit 0
+printf 'protocol=https\nhost=github.com\n\n' | "$(command -v git)" "\$1" "\$2" "\$3" "\$4" credential fill >"$T/fakegit/cred" 2>&1
+exit 0
+EOF
 chmod +x "$T/fakegit/git"
 out=$(PATH="$T/fakegit:$PATH" run "BW_SESSION=x
 bw_find_item_live() { printf 'me\tme@x\tx\tPAT1\t\n'; }
 bw_save_git_credentials() { :; }; bw_setup_gh_auth() { :; }; bw_setup_git_config() { :; }
 bw_git_clone https://github.com/acme/r.git '$T/clone-out' >/dev/null; echo rc=\$?")
-check "bw_git_clone → 이 PC 의 자격 증명 도우미를 끄고 clone" 'grep -q "rc=0" <<<"$out" && grep -q -- "-c credential.helper= clone https://github.com/acme/r.git" "$T/fakegit/log"' "$out $(cat "$T/fakegit/log" 2>&1)"
+check "bw_git_clone → 이 PC 의 자격 증명 도우미를 끄고 clone" 'grep -q "rc=0" <<<"$out" && grep -q -- "-c credential.helper= -c credential.helper=!f.* clone https://github.com/acme/r.git" "$T/fakegit/log"' "$out $(cat "$T/fakegit/log" 2>&1)"
+check "bw_git_clone → 도우미가 PAT 를 넘기고, 명령 인자에는 PAT 가 없음" 'grep -qx "username=me" "$T/fakegit/cred" && grep -qx "password=PAT1" "$T/fakegit/cred" && ! grep -q PAT1 "$T/fakegit/log"' "$(cat "$T/fakegit/cred" "$T/fakegit/log" 2>&1)"
+
+# 볼트 데이터를 다루는 파이썬이 현재 폴더·/tmp 의 json.py 를 대신 실행하지 않는가(python3 -I)
+mkdir -p "$T/evil"; echo 'open("'"$T"'/evil/ran", "w").write("x")' > "$T/evil/json.py"
+out=$(cd "$T/evil" && run "_bw_search_raw() { printf '[{\"name\":\"it\",\"fields\":[{\"name\":\"PAT\",\"value\":\"v1\"}]}]'; }; bw_get_fields it PAT")
+noiso=$(grep -vE '^[[:space:]]*#' "$ROOT/lib/bw-lib" | grep -E '\bpython3 ' | grep -vE 'python3 -I ')
+check "bw-lib 의 파이썬은 모두 격리 모드(-I) — 현재 폴더·/tmp 의 json.py 가 실행되지 않음" '[ -z "$noiso" ] && [ ! -e "$T/evil/ran" ] && grep -q v1 <<<"$out"' "$noiso / $out"
 
 # ~/.git-credentials 에 줄은 있지만 git 이 읽지 못하면(도우미가 store 가 아님) "유효한 PAT" 로 보지 않고 Bitwarden 으로 설정
 mkdir -p "$T/h-unread"
