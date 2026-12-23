@@ -570,6 +570,12 @@ chmod +x "$T/fakecurl/curl"
 out=$(PATH="$T/fakecurl:$PATH" bash -c "source '$ROOT/lib/ui-lib'; download_with_progress https://example.invalid/x '$T/dl.bin' 시험 2>&1 >/dev/null; echo rc=\$?")
 check "받기 실패 → 종료 코드 그대로, curl 의 실패 이유를 오류 출력에 표시" 'grep -q "Could not resolve host" <<<"$out" && grep -q "rc=6" <<<"$out"' "$out"
 
+# bw-lib 의 임시 폴더(DT2_TMP): 단독 실행(명령 팔레트)에서만 정하고, 설치 흐름(ui-lib 을 먼저 불러옴)에서는 정하지 않음
+#   정하면 설치 단계가 끝나고 지우는 자기 임시 폴더 대신 ~/.devtools2/tmp 를 써서 받은 파일이 남음
+out=$(env -u DT2_TMP HOME="$T/tmphome" bash -c "source '$ROOT/lib/ui-lib'; source '$ROOT/lib/bw-lib'; echo \"설치=[\${DT2_TMP:-}]\"" 2>&1
+    env -u DT2_TMP HOME="$T/tmphome" bash -c "source '$ROOT/lib/bw-lib'; echo \"단독=[\$DT2_TMP]\"" 2>&1)
+check "bw-lib 은 설치 중에 DT2_TMP 를 정하지 않고, 단독 실행이면 ~/.devtools2/tmp 로 정함" 'grep -qxF "설치=[]" <<<"$out" && grep -qxF "단독=[$T/tmphome/.devtools2/tmp]" <<<"$out"' "$out"
+
 echo ""
 echo "결과: 통과 $PASS, 실패 $FAIL"
 [ "$FAIL" -eq 0 ]

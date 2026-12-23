@@ -87,15 +87,18 @@ fi
 # 단독으로 실행될 때만 불러옵니다. 설치용 _common.sh 의 함수(스피너·wsl.conf 수정 등)가 필요한 곳은 그때 직접 불러옵니다.
 # 함수가 있는지는 command -v 가 아니라 declare -F 로 봅니다 — command -v 는 아직 없는 함수를 PATH 의 Windows 폴더(/mnt/c)까지
 # 뒤져, WSL 에서 Alt+C·Alt+H 를 열 때마다 약 27ms 가 더 걸렸습니다(실측).
-if ! declare -F prompt_confirm >/dev/null && [ -f "$(dirname "${BASH_SOURCE[0]}")/ui-lib" ]; then
-    # shellcheck source=ui-lib
-    source "$(dirname "${BASH_SOURCE[0]}")/ui-lib"
-fi
-# DT2_TMP 를 미리 정해 두어, 나중에 _common.sh 를 불러오는 곳이 실행할 때마다 /tmp 에 임시 폴더를 새로 만들지 않게 합니다
-if [ -z "${DT2_TMP:-}" ]; then
-    DT2_TMP="${HOME:-/tmp}/.devtools2/tmp"
-    [ -d "$DT2_TMP" ] || (umask 077; mkdir -p "$DT2_TMP") 2>/dev/null || DT2_TMP=""
-    export DT2_TMP
+if ! declare -F prompt_confirm >/dev/null; then
+    if [ -f "$(dirname "${BASH_SOURCE[0]}")/ui-lib" ]; then
+        # shellcheck source=ui-lib
+        source "$(dirname "${BASH_SOURCE[0]}")/ui-lib"
+    fi
+    # DT2_TMP 를 미리 정해 두어, 나중에 _common.sh 를 불러오는 곳이 실행할 때마다 /tmp 에 임시 폴더를 새로 만들지 않게 합니다
+    # (설치 중에는 정하지 않음 — install.sh 가 정하면 설치 단계가 끝나고 지우는 자기 임시 폴더 대신 이 폴더를 쓰게 됨)
+    if [ -z "${DT2_TMP:-}" ]; then
+        DT2_TMP="${HOME:-/tmp}/.devtools2/tmp"
+        [ -d "$DT2_TMP" ] || (umask 077; mkdir -p "$DT2_TMP") 2>/dev/null || DT2_TMP=""
+        export DT2_TMP
+    fi
 fi
 
 # ⚠️ 이 파일의 파이썬은 모두 python3 -I(격리 모드)로 실행합니다 — 볼트 데이터를 다루는데, -I 가 없으면 파이썬이 스크립트가 있는
