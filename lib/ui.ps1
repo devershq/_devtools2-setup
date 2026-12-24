@@ -758,6 +758,17 @@ function Invoke-WithSpinner {
 # wsl -l -v 출력에서 null 바이트를 제거한 뒤 파싱하는 방식으로 구현한다.
 # (wsl.exe는 UTF-16LE로 출력하므로 PowerShell이 null 바이트를 포함하는 경우가 있음)
 
+# WSL 배포판 이름 목록 — 등록된 것 모두, -Running 이면 실행 중인 것만. 조회에 실패하면(또는 없으면) 빈 목록.
+#   ● wsl.exe 의 목록 출력은 UTF-16 이라 글자 사이에 NUL 이 섞여 오므로 지웁니다(WSL_UTF8=1 이면 섞이지 않음 — 둘 다 처리).
+#   ● 받을 때는 @(…) 로 감싸십시오: 이름이 하나뿐이면 PowerShell 이 문자열로 풀어, [0] 이 첫 글자가 됩니다.
+# 사용법: $names = @(Get-Dt2WslDistroNames)
+function Get-Dt2WslDistroNames {
+    param([switch]$Running)
+    $raw = if ($Running) { wsl.exe --list --running --quiet 2>$null } else { wsl.exe --list --quiet 2>$null }
+    if ($LASTEXITCODE -ne 0) { return }
+    $raw -split "`r?`n" | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ }
+}
+
 # 지정한 WSL 디스트로가 현재 Running 상태인지 여부를 반환한다.
 # 사용법: $isRunning = Test-WslDistroRunning "devtools2"
 function Test-WslDistroRunning {
@@ -766,9 +777,7 @@ function Test-WslDistroRunning {
     #   예전에는 wsl -l -v 의 상태 글자 "Running" 을 찾았는데, 상태 글자는 Windows 언어에 따라 바뀔 수 있어
     #   그때는 실행 중이어도 늘 거짓이 됐습니다. 이름만 비교하면 언어와 무관합니다.
     # 배포판 이름은 줄 전체로 정확히 비교합니다("devtools2" 가 "devtools2-old" 에 매치되지 않도록).
-    $raw   = wsl.exe --list --running --quiet 2>$null
-    $lines = $raw -split "`r?`n" | ForEach-Object { ($_ -replace "`0", "").Trim() }
-    return [bool]($lines | Where-Object { $_ -eq $Distro })
+    return (@(Get-Dt2WslDistroNames -Running) -contains $Distro)
 }
 
 # wsl --shutdown 을 실행한 뒤 지정한 디스트로가 완전히 Stopped 될 때까지 스피너로 대기한다.
@@ -884,6 +893,7 @@ function Download-WithProgress {
         Remove-Item $DestinationPath -Force -ErrorAction SilentlyContinue
 
         $downloadSuccess = $false
+        $failReason = ""
         $getResp = $null
         $inStream = $null
         $outStream = $null
@@ -935,6 +945,8 @@ function Download-WithProgress {
             $downloadSuccess = $true
         } catch {
             $downloadSuccess = $false
+            # .NET 호출 예외는 바깥 문구("…호출하는 동안 예외가 발생했습니다")보다 안쪽 예외에 실제 이유(이름 풀이 실패·404·프록시 등)가 있음
+            $failReason = $_.Exception.GetBaseException().Message
         } finally {
             if ($outStream) { try { $outStream.Close() } catch {} }
             if ($inStream) { try { $inStream.Close() } catch {} }
@@ -945,8 +957,13 @@ function Download-WithProgress {
             $finalSuccess = $true
             break
         } else {
+            # 이유를 함께 알립니다 — 예전에는 버려서, 막힌 것이 프록시인지 이름 풀이인지 주소(404)인지 알 수 없었습니다.
+            if ([string]::IsNullOrWhiteSpace($failReason)) { $failReason = "받은 파일이 비어 있음" }
             if ($targetUrls.Count -gt 1) {
-                Write-Warn "   → 미러 [$($i + 1)] ($domain) 다운로드 실패. 다음 미러로 전환합니다..."
+                $nextMsg = if ($i -lt $targetUrls.Count - 1) { " 다음 미러로 전환합니다..." } else { "" }
+                Write-Warn "   → 미러 [$($i + 1)] ($domain) 다운로드 실패: $failReason.$nextMsg"
+            } else {
+                Write-Warn "   → $Description 다운로드 실패 ($domain): $failReason"
             }
             Remove-Item $DestinationPath -Force -ErrorAction SilentlyContinue
         }
@@ -960,7 +977,8 @@ function Download-WithProgress {
 # ==============================================================================
 # Windows 터미널에서 마우스 클릭 시 콘솔 출력이 일시 중단(프리징)되는 현상을 방지합니다.
 # - Windows 전체/레지스트리 설정을 건드리지 않고 '현재 PowerShell 세션 핸들'에만 메모리 상에서 적용
-# - 스크립트 정상 종료, 예외 발생, Ctrl+C 중단(Console.CancelKeyPress) 시 원래 모드로 100% 자동 복원
+# - 자동 복원은 Ctrl+C 중단(Console.CancelKeyPress)뿐입니다. 콘솔 창의 설정이라 스크립트가 끝나도 남으므로, 끄고 나면
+#   정상 종료·return·exit 모든 길에서 Restore-ConsoleQuickEdit 를 불러야 합니다(안 부르면 그 창에서 마우스로 글자를 고를 수 없음).
 # ==============================================================================
 if (-not ([System.Management.Automation.PSTypeName]'DevTools2.ConsoleHelper').Type) {
     try {
@@ -1151,6 +1169,24 @@ function Invoke-Dt2LocalScript {
     }
 }
 
+# 승격 창에 다시 지정할 환경 변수를 명령 앞에 붙일 글로 만듭니다(없으면 빈 글).
+#   쓰는 곳: 아래 Get-ElevatedRelaunchCommand · install.ps1 맨 앞의 승격
+function Get-Dt2ElevationEnvPrefix {
+    # 계정 사용 방식(DT2_KEEP_ACCOUNT=y|n)과 Bitwarden 항목 이름(BW_DEFAULT_PAT_ITEM)도 명령 안에서 다시 지정합니다.
+    #   승격 창은 이 창의 환경 변수를 물려받지 않아, 예전에는 일회성(n)으로 실행해도 승격된 설치가 그 값을 몰라
+    #   GitHub 로그인 연결(PAT 저장)을 기본값 Y 로 물었습니다(install.ps1 맨 앞 승격과 같은 처리).
+    #   명령 문자열에 들어가므로 계정 사용 방식은 y/n 한 글자로만 받고, 명령 전체가 -Command "…" 의 큰따옴표 안에 들어가므로
+    #   큰따옴표가 든 항목 이름은 넘기지 않습니다(그때는 기본값으로 물음).
+    $envPrefix = ''
+    if ($env:DT2_KEEP_ACCOUNT -match '^[YyNn]') {
+        $envPrefix += "`$env:DT2_KEEP_ACCOUNT='$($env:DT2_KEEP_ACCOUNT.Substring(0, 1).ToLower())'; "
+    }
+    if (-not [string]::IsNullOrEmpty($env:BW_DEFAULT_PAT_ITEM) -and $env:BW_DEFAULT_PAT_ITEM -notmatch '"') {
+        $envPrefix += "`$env:BW_DEFAULT_PAT_ITEM='$($env:BW_DEFAULT_PAT_ITEM -replace "'", "''")'; "
+    }
+    return $envPrefix
+}
+
 function Get-ElevatedRelaunchCommand {
     param(
         [string]$RepoScriptPath = '',
@@ -1170,17 +1206,7 @@ function Get-ElevatedRelaunchCommand {
             }
         }
     }
-    # 계정 사용 방식(DT2_KEEP_ACCOUNT=y|n)과 Bitwarden 항목 이름(BW_DEFAULT_PAT_ITEM)도 명령 안에서 다시 지정합니다.
-    #   승격 창은 이 창의 환경 변수를 물려받지 않아, 예전에는 일회성(n)으로 실행해도 승격된 설치가 그 값을 몰라
-    #   GitHub 로그인 연결(PAT 저장)을 기본값 Y 로 물었습니다(install.ps1 맨 앞 승격과 같은 처리).
-    #   명령 전체가 -Command "…" 의 큰따옴표 안에 들어가므로 큰따옴표가 든 항목 이름은 넘기지 않습니다(그때는 기본값으로 물음).
-    $envPrefix = ''
-    if ($env:DT2_KEEP_ACCOUNT -match '^[YyNn]') {
-        $envPrefix += "`$env:DT2_KEEP_ACCOUNT='$($env:DT2_KEEP_ACCOUNT.Substring(0, 1).ToLower())'; "
-    }
-    if (-not [string]::IsNullOrEmpty($env:BW_DEFAULT_PAT_ITEM) -and $env:BW_DEFAULT_PAT_ITEM -notmatch '"') {
-        $envPrefix += "`$env:BW_DEFAULT_PAT_ITEM = $(& $q $env:BW_DEFAULT_PAT_ITEM); "
-    }
+    $envPrefix = Get-Dt2ElevationEnvPrefix
     if (-not [string]::IsNullOrEmpty($OnlineUrl)) {
         $invoke = "& ([scriptblock]::Create((Invoke-RestMethod -Uri $(& $q $OnlineUrl) -Headers @{ 'Cache-Control' = 'no-cache, no-store, must-revalidate'; 'Pragma' = 'no-cache' } -ErrorAction Stop)))$argText"
         $prefix = $envPrefix

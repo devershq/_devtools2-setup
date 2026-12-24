@@ -36,19 +36,19 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 # ── 공용 함수(lib/ui.ps1): 이 스크립트와 같은 커밋의 파일을 받습니다 ──
 #   main 의 최신 커밋을 먼저 정해, 받는 도중 push 가 있어도 install.ps1·ui.ps1·install.sh 가 같은 커밋이 되게 합니다.
 $SETUP_REPO = 'devershq/_devtools2-setup'
-if (-not $env:DT2_SETUP_REF) {
-    $env:DT2_SETUP_REF = 'main'
+# 정한 커밋은 환경 변수가 아니라 이 변수에만 둡니다 — 환경 변수는 창에 남아, 예전에는 같은 창에서 다시 실행하면 지난번 커밋을
+# "사용자가 지정한 값"으로 보고 옛 파일을 받았습니다(DT2_SETUP_REF 를 직접 지정하면 그 값을 씀 — 브랜치·커밋 시험용).
+$setupRef = $env:DT2_SETUP_REF
+if (-not $setupRef) {
+    $setupRef = 'main'
     try {
         $_sha = (Invoke-RestMethod -Uri "https://api.github.com/repos/$SETUP_REPO/commits/main" -Headers @{ 'User-Agent' = 'PowerShell' } -TimeoutSec 10 -ErrorAction Stop).sha
-        if ($_sha) { $env:DT2_SETUP_REF = $_sha }
+        if ($_sha) { $setupRef = $_sha }
     } catch {}
 }
-$SETUP_RAW = "https://raw.githubusercontent.com/$SETUP_REPO/$($env:DT2_SETUP_REF)"
+$SETUP_RAW = "https://raw.githubusercontent.com/$SETUP_REPO/$setupRef"
 $_noCache = @{ 'Cache-Control' = 'no-cache, no-store, must-revalidate'; 'Pragma' = 'no-cache' }
 . ([scriptblock]::Create((Invoke-RestMethod -Uri "$SETUP_RAW/lib/ui.ps1" -Headers $_noCache -ErrorAction Stop)))
-
-# 세션 한정 마우스 클릭 멈춤(프리징) 방지: QuickEdit 모드 안전 비활성화 (스크립트 종료/Ctrl+C 시 자동 복원)
-Disable-ConsoleQuickEdit | Out-Null
 
 # 중간에 끝낼 때(exit)도 빠른 편집 모드를 되돌린 뒤 끝냅니다.
 function Exit-Devtools2Setup([int]$Code) {
@@ -75,13 +75,10 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 
 # 관리자 권한이 없는 경우에만 UAC 권한 승격 재실행 (이미 관리자 모드이면 이 블록 건너뜀)
 if (-not $isAdmin) {
-    # 승격 창은 이 창의 환경 변수를 물려받지 않으므로, 사용자가 지정한 계정 사용 방식(DT2_KEEP_ACCOUNT — 맨 위 설명)을
-    # 다시 실행할 명령 앞에 넣어 넘깁니다(예전에는 승격 뒤 값이 사라져 일회성(n)으로 지정해도 다시 물었음).
-    # 명령 문자열에 들어가므로 y/n 한 글자로만 받습니다(따옴표 등이 끼어들지 않게).
-    $envPrefix = ''
-    if ($env:DT2_KEEP_ACCOUNT -match '^[YyNn]') {
-        $envPrefix = "`$env:DT2_KEEP_ACCOUNT='$($env:DT2_KEEP_ACCOUNT.Substring(0, 1).ToLower())'; "
-    }
+    # 승격 창은 이 창의 환경 변수를 물려받지 않으므로, 사용자가 지정한 계정 사용 방식(DT2_KEEP_ACCOUNT — 맨 위 설명)과
+    # Bitwarden 항목 이름(BW_DEFAULT_PAT_ITEM)을 다시 실행할 명령 앞에 넣어 넘깁니다(예전에는 승격 뒤 값이 사라져 일회성(n)으로
+    # 지정해도 다시 물었음). 만드는 규칙은 lib/ui.ps1 한 곳에 있습니다.
+    $envPrefix = Get-Dt2ElevationEnvPrefix
 
     # PowerShell 7(pwsh) UAC 승격 가능 여부 판단:
     # - Microsoft Store 설치 경로(WindowsApps)는 Start-Process -Verb RunAs 가 차단됩니다.
@@ -122,7 +119,7 @@ if (-not $isAdmin) {
         # 따라서 평문 -Command 명령줄을 전달하며, UAC 승격 실패 시 명확한 수동 안내를 제공합니다.
         Write-Warn "관리자 권한이 필요합니다. UAC 승격 후 설치를 계속합니다..."
         # 같은 커밋으로 다시 실행되도록 커밋을 명령 안에서 지정합니다(승격 창은 환경 변수를 물려받지 않음).
-        $onlineCmd = "$envPrefix`$env:DT2_SETUP_REF='$($env:DT2_SETUP_REF)'; irm $SETUP_RAW/install.ps1 | iex"
+        $onlineCmd = "$envPrefix`$env:DT2_SETUP_REF='$setupRef'; irm $SETUP_RAW/install.ps1 | iex"
         $psExe = if ($pwshPath -and -not $isStorePwsh) { $pwshPath } else { 'powershell.exe' }
         # ⚠️ conhost.exe로 감싸서 -Verb RunAs 승격 시도 금지 — "액세스 거부"로 실패함(실측).
         #   (목적: WT 자기파괴 방지였음 — 2.setup-windows-terminal.ps1의 WT_SESSION 감지로만 방어 중)
@@ -166,6 +163,15 @@ if (-not $isAdmin) {
 
 # UAC 에 다른 관리자 계정을 입력해 승격된 경우 경고 후 중단(Confirm-ElevatedUserMatchesDesktop — lib/ui.ps1)
 if (-not (Confirm-ElevatedUserMatchesDesktop)) { return }
+
+# 세션 한정 마우스 클릭 멈춤(프리징) 방지: QuickEdit 모드 안전 비활성화 (Ctrl+C 는 자동 복원, 그 밖에는 Restore-ConsoleQuickEdit 로 되돌림)
+#   위 승격·안내 단계가 끝난 뒤에 끕니다 — 거기서 return 으로 끝나면 되돌릴 곳이 없어, 안내한 명령을 마우스로 골라 복사할 수 없었습니다.
+Disable-ConsoleQuickEdit | Out-Null
+
+# 이번 실행이 정하는 값(계정 사용 방식·항목 이름·저장소 위치)은 이어지는 설치에만 쓰고, 끝나면 실행 전 값으로 되돌립니다.
+#   환경 변수는 창에 남아, 예전에는 같은 창에서 다시 실행하면 지난번 답을 "사용자가 지정한 값"으로 보고 계정 질문을 건너뛰었습니다.
+$_envBefore = @{}
+foreach ($_name in 'DT2_KEEP_ACCOUNT', 'BW_DEFAULT_PAT_ITEM', 'DT2_REPO_WIN') { $_envBefore[$_name] = [Environment]::GetEnvironmentVariable($_name) }
 
 Clear-Host
 Write-Host ""
@@ -1401,9 +1407,7 @@ function Install-NewDevtools2Distro {
         # 배포판 등록 여부 실제 확인 (Rule 8: 프로세스 종료코드 외에 실제 시스템 자원 상태 교차 검증)
         $distroExists = $false
         try {
-            $rawList = @(wsl.exe --list --quiet 2>$null)
-            $cleanDistros = $rawList | ForEach-Object { ([string]$_ -replace "`0", "").Trim() }
-            $distroExists = [bool]($cleanDistros -contains $wslName)
+            $distroExists = (@(Get-Dt2WslDistroNames) -contains $wslName)
         } catch {}
 
         # 최종 성공 여부 판정:
@@ -1551,7 +1555,7 @@ Write-Step "[저장소] GitHub 계정 확인 및 DevTools2 저장소 받기 (WSL
 # pipefail: 없으면 curl 이 실패해도(네트워크·잘못된 DT2_SETUP_REF) 빈 입력을 받은 bash 가 0 으로 끝나 성공으로 처리되고,
 # 저장소를 갱신하지 않은 채 옛 체크아웃으로 설치가 이어졌다. (install.sh 는 파이프 버퍼(64KB)보다 작아 curl 이 먼저 다 쓰고
 # 끝나므로, bash 가 일찍 끝나도 curl 의 SIGPIPE 로 잘못 실패하지 않는다)
-wsl.exe -d $wslName --exec env "DT2_KEEP_ACCOUNT=$keepAccount" "DT2_KEEP_ACCOUNT_OUT=$keepOutFile" "DT2_SETUP_REF=$($env:DT2_SETUP_REF)" DT2_SETUP_CLONE_ONLY=1 `
+wsl.exe -d $wslName --exec env "DT2_KEEP_ACCOUNT=$keepAccount" "DT2_KEEP_ACCOUNT_OUT=$keepOutFile" "DT2_SETUP_REF=$setupRef" DT2_SETUP_CLONE_ONLY=1 `
     bash -c "set -o pipefail; curl -fsSL '$SETUP_RAW/install.sh' | bash"
 $syncExit = $LASTEXITCODE
 # keep=계정 사용(y/n), item=입력한 Bitwarden 항목 이름(없으면 빈 값 — 이어지는 Step 3 의 기본 항목으로 넘김)
@@ -1597,4 +1601,8 @@ if (-not (Test-Path -LiteralPath $masterPath)) {
 }
 $env:DT2_REPO_WIN = $repoWin
 Restore-ConsoleQuickEdit | Out-Null
-Invoke-Dt2LocalScript -Path $masterPath
+try {
+    Invoke-Dt2LocalScript -Path $masterPath
+} finally {
+    foreach ($_name in $_envBefore.Keys) { [Environment]::SetEnvironmentVariable($_name, $_envBefore[$_name]) }
+}

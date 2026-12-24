@@ -32,7 +32,6 @@
 #   bw_save_git_credentials      → PAT 를 ~/.git-credentials 에 저장 (사용자 확인 후)
 #                                  사용법: bw_save_git_credentials <repo_url> <pat> <username>
 #   bw_git_credentials_exist     → ~/.git-credentials 에 해당 호스트(기본 github.com) 로그인이 있는지 확인
-#   bw_gh_auth_ok                → GitHub CLI(gh) 로그인 여부 확인 (gh 미설치면 "해당 없음"으로 성공)
 #   bw_setup_gh_auth             → PAT 로 GitHub CLI(gh) 로그인 (gh 미설치·이미 로그인이면 건너뜀)
 #                                  사용법: bw_setup_gh_auth <pat> [host]
 #   bw_get_github_account        → Bitwarden 항목에서 GitHub 계정(BW_GH_USER·BW_GH_EMAIL·BW_GH_PAT)을 읽음
@@ -286,10 +285,6 @@ elif [ -d "/dev/shm" ] && { [ -e "/dev/shm/dt2-${_BW_UID}" ] || (umask 077; mkdi
 else
     _BW_SESSION_FILE="${_BW_DEVTOOLS2_DIR}/bw_session"
 fi
-# 예전 위치(/dev/shm/bw_session_<uid>)에 내가 남긴 세션 키가 있으면 지운다
-if [ -f "/dev/shm/bw_session_${_BW_UID}" ] && [ ! -L "/dev/shm/bw_session_${_BW_UID}" ] && [ -O "/dev/shm/bw_session_${_BW_UID}" ]; then
-    rm -f "/dev/shm/bw_session_${_BW_UID}"
-fi
 
 # 세션 파일 읽기: 내 소유의 일반 파일일 때만(남이 만든 파일·링크는 무시)
 # 오래 쓰지 않았으면(아래 "쓰지 않으면 자동 잠금") 잠그고 실패를 돌려준다. 읽을 때마다 마지막 사용 시각을 갱신한다.
@@ -452,6 +447,36 @@ _bw_do_unlock() {
     fi
 }
 
+# bw 의 지금 상태 출력: unauthenticated | locked | unlocked | unknown
+_bw_status() {
+    bw status </dev/null 2>/dev/null | python3 -I -c "
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    print(d.get('status', 'unknown'))
+except Exception:
+    print('unknown')
+"
+}
+
+# ── 쓸 세션 고르기 (묻지 않음) ────────────────────────────────────────────────
+# BW_SESSION 에 지금 쓸 세션을 넣습니다. 반환: 0 = 있음, 1 = 없음
+#   세션은 마지막에 잠금 해제한 것 하나만 유효합니다. 물려받은 BW_SESSION 은 그 사이 잠겼다 다시 풀려 못 쓰는 값일 수 있고
+#   (예전에는 그래도 이 값을 먼저 써서, 저장된 세션이 유효한데도 비밀번호를 다시 물음 — 실측), 저장된 세션도 사용자가 직접
+#   bw unlock 했으면 옛 값입니다. → 둘이 다를 때만 bw status 로 확인해 고릅니다(하나뿐이거나 같으면 확인하지 않음 — bw 실행 비용).
+bw_load_session() {
+    local _saved
+    bw_idle_lock_if_stale || true   # 잠갔으면 물려받은 세션도 버림 — 잠긴 뒤라 어차피 쓸 수 없음
+    _saved=$(_bw_read_session_file || true)
+    if [ -z "${BW_SESSION:-}" ]; then
+        BW_SESSION="$_saved"
+    elif [ -n "$_saved" ] && [ "$_saved" != "$BW_SESSION" ] && [ "$(_bw_status)" != unlocked ]; then
+        BW_SESSION="$_saved"
+    fi
+    export BW_SESSION
+    [ -n "$BW_SESSION" ]
+}
+
 # ── BW_SESSION 보장 (핵심 진입점) ─────────────────────────────────────────────
 # 호출 후 BW_SESSION 이 유효한 상태를 보장합니다.
 # 반환: 0 = 성공, 1 = 실패
@@ -463,25 +488,12 @@ bw_ensure_session() {
         return 1
     fi
 
-    # 오래 쓰지 않았으면 잠금(환경 변수로 물려받은 세션도 버림 — 잠긴 뒤라 어차피 쓸 수 없음)
-    bw_idle_lock_if_stale
-    # 저장된 세션키 로드 (환경변수 우선, 없으면 파일)
-    if [ -z "${BW_SESSION:-}" ] && [ -f "$_BW_SESSION_FILE" ]; then
-        BW_SESSION=$(_bw_read_session_file || true)
-        export BW_SESSION
-    fi
+    # 저장된 세션키 로드
+    bw_load_session || true
 
     # bw 상태 확인
-    local _STATUS_JSON _STATUS
-    _STATUS_JSON=$(bw status 2>/dev/null)
-    _STATUS=$(echo "$_STATUS_JSON" | python3 -I -c "
-import sys, json
-try:
-    d = json.load(sys.stdin)
-    print(d.get('status', 'unknown'))
-except:
-    print('unknown')
-")
+    local _STATUS
+    _STATUS=$(_bw_status)
 
     # 잠금 해제·로그인 직후면 항상, 아니면 오래됐을 때만 동기화(위 "보관함 동기화")
     local _sync_age="$BW_SYNC_MAX_AGE"
@@ -528,11 +540,18 @@ _bw_drop_stale_session_file() {
     _saved=""
 }
 
-# bw 명령의 오류 출력이 세션 문제(로그아웃·잠김·만료)면 안내하고 저장된 세션을 지움: <오류 출력 파일> [<덧붙일 안내>]
-_bw_report_session_error() {
-    grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$1" || return 0
-    echo "❌ Bitwarden 세션이 만료되었습니다.${2:-}" >&2
-    _bw_drop_stale_session_file
+# bw 명령이 실패한 이유 안내: <오류 출력 파일> [<세션 만료 안내에 덧붙일 말>]
+#   세션 문제(로그아웃·잠김·만료)면 저장된 세션을 지우고, 그 밖이면 bw 의 오류 첫 줄을 보여 줌
+#   (예전에는 그 밖의 오류에 아무 말도 하지 않아 Alt+H 등이 이유 없이 끝났음 — 실측)
+_bw_report_error() {
+    local _why
+    if grep -qi "not logged in\|Vault is locked\|invalid session\|ERR_USE_AFTER_CLOSE" "$1"; then
+        echo "❌ Bitwarden 세션이 만료되었습니다.${2:-}" >&2
+        _bw_drop_stale_session_file
+        return 0
+    fi
+    _why=$(grep -v '^(node:\|^(Use .node' "$1" | grep -m 1 '[^[:space:]]')   # Node 의 경고 줄은 이유가 아님
+    echo "❌ Bitwarden 에서 읽지 못했습니다: ${_why:0:200}" >&2
 }
 
 # ── 폴더명으로 일치하는 폴더 ID 목록 반환 (공백 구분) ─────────────────────────
@@ -547,7 +566,7 @@ bw_get_folder_ids() {
     _RC=$?
 
     if [ $_RC -ne 0 ]; then
-        _bw_report_session_error "$_ERR_FILE"
+        _bw_report_error "$_ERR_FILE"
         rm -f "$_ERR_FILE"
         return 1
     fi
@@ -604,7 +623,7 @@ bw_get_items_by_folder_ids() {
         _ITEMS=$(bw list items --folderid "$_FID" </dev/null 2>"$_ERR_FILE")
         _RC=$?
         if [ $_RC -ne 0 ]; then
-            _bw_report_session_error "$_ERR_FILE"
+            _bw_report_error "$_ERR_FILE"
             rm -f "$_ERR_FILE"
             return 1
         fi
@@ -756,7 +775,7 @@ _bw_search_raw() {
     _RAW=$(bw list items --search "$_ITEM_NAME" </dev/null 2>"$_ERR_FILE")
     _RC=$?
     if [ $_RC -ne 0 ]; then
-        _bw_report_session_error "$_ERR_FILE" " 다시 실행해주세요."
+        _bw_report_error "$_ERR_FILE" " 다시 실행해주세요."
         rm -f "$_ERR_FILE"
         return 1
     fi
@@ -916,6 +935,17 @@ _bw_urlencode() {
     printf '%s' "$_out"
 }
 
+# 저장소 주소의 호스트(포트 포함) 출력 — PAT 를 쓰는 http(s) 주소만. SSH 주소(git@<호스트>:…, ssh://…)·로컬 경로면 빈 줄
+bw_repo_http_host() {
+    local _rest="${1:-}"
+    case "$_rest" in
+        https://* | http://*) _rest="${_rest#*://}" ;;
+        *) _rest="" ;;
+    esac
+    _rest="${_rest%%/*}"
+    printf '%s\n' "${_rest##*@}"
+}
+
 bw_save_git_credentials() {
     # $4 = replace: 기존 PAT 가 있으면 묻지 않고 교체(백업 후) — 만료된 PAT 갱신용
     local _repo_url="${1:-}"
@@ -927,7 +957,8 @@ bw_save_git_credentials() {
     fi
 
     local _cred_host
-    _cred_host=$(echo "$_repo_url" | sed -E 's|^https?://||' | cut -d'/' -f1)
+    _cred_host=$(bw_repo_http_host "$_repo_url")
+    [ -n "$_cred_host" ] || return 0   # SSH 주소는 PAT 를 쓰지 않음(저장하면 git 이 못 쓰는 줄만 남음)
 
     # git config user.name 우선, 없으면 전달된 username 사용 (@ 제거 보장)
     local _cred_user
@@ -1111,13 +1142,6 @@ bw_github_token_check() {
 bw_git_credentials_exist() {
     local _host="${1:-github.com}"
     [ -f ~/.git-credentials ] && grep -qE "@${_host}(/|:|$)" ~/.git-credentials 2>/dev/null
-}
-
-# GitHub CLI(gh) 가 해당 호스트에 로그인되어 있는지 (반환: 0 = 로그인됨 또는 gh 미설치)
-bw_gh_auth_ok() {
-    local _host="${1:-github.com}"
-    command -v gh >/dev/null 2>&1 || return 0
-    gh auth status --hostname "$_host" >/dev/null 2>&1
 }
 
 # PAT 로 GitHub CLI(gh) 로그인 (gh 미설치·이미 로그인이면 건너뜀)
@@ -1444,7 +1468,7 @@ bw_setup_github_auth() {
 
 # ── Bitwarden PAT 인증으로 git clone 수행 ─────────────────────────────────────
 # 인수:
-#   $1 = 클론할 저장소 URL (필수)
+#   $1 = 클론할 저장소 URL (필수) — http(s) 가 아니면(SSH 등) Bitwarden 을 쓰지 않고 그대로 clone
 #   $2 = 로컬 대상 경로 (필수)
 #   $3 = Bitwarden 아이템 이름 (선택, 기본값: $BW_DEFAULT_PAT_ITEM)
 #        → username/email 은 bw_find_item_by_name 의 user.name / user.email 필드
@@ -1460,6 +1484,17 @@ bw_git_clone() {
     if [ -z "$_REPO_URL" ] || [ -z "$_TARGET_DIR" ]; then
         echo "❌ bw_git_clone: repo_url 과 target_dir 은 필수입니다." >&2
         return 1
+    fi
+
+    local _HOST
+    _HOST=$(bw_repo_http_host "$_REPO_URL")
+    if [ -z "$_HOST" ]; then
+        echo "🚀 저장소 클론 중: $_REPO_URL -> $_TARGET_DIR"
+        echo "ℹ️  https 주소가 아니라 Bitwarden PAT 대신 이 PC 의 git 설정(SSH 키 등)으로 받습니다."
+        mkdir -p "$(dirname "$_TARGET_DIR")"
+        git clone "$_REPO_URL" "$_TARGET_DIR" || { echo "❌ 깃 클론 실패" >&2; return 1; }
+        echo "✅ 깃 클론 완료!"
+        return 0
     fi
 
     # 세션 유효 확인
@@ -1515,13 +1550,11 @@ bw_git_clone() {
         # PAT 저장 여부 질의 (credential store)
         bw_save_git_credentials "$_REPO_URL" "$_GIT_PAT" "$_bw_cfg_name"
         # 계정별 PAT(PAT_<계정>)도 저장 — 기본 PAT 가 저장돼 있을 때만
-        local _clone_host
-        _clone_host=$(echo "$_REPO_URL" | sed -E 's|^https?://||' | cut -d'/' -f1)
-        if bw_git_credentials_exist "$_clone_host"; then
-            bw_save_owner_git_credentials "$_GIT_OWNER_PATS" "$_bw_cfg_name" "$_clone_host"
+        if bw_git_credentials_exist "$_HOST"; then
+            bw_save_owner_git_credentials "$_GIT_OWNER_PATS" "$_bw_cfg_name" "$_HOST"
         fi
         # GitHub CLI(gh) 도 같은 PAT 로 로그인 (gh 미설치·이미 로그인이면 건너뜀)
-        bw_setup_gh_auth "$_GIT_PAT" "$(echo "$_REPO_URL" | sed -E 's|^https?://||' | cut -d'/' -f1)"
+        bw_setup_gh_auth "$_GIT_PAT" "$_HOST"
     else
         echo "❌ 깃 클론 실패 (종료 코드: $_RC)" >&2
     fi
@@ -1542,9 +1575,11 @@ bw_git_clone_interactive() {
     local _REPO_URL="$1"
     local _TARGET_DIR="$2"
     local _BW_DEFAULT_ITEM="${BW_DEFAULT_PAT_ITEM:-github.com-main}"
-    local _BW_ITEM_NAME
+    local _BW_ITEM_NAME=""
 
-    prompt_text _BW_ITEM_NAME "🔑 Bitwarden 'GitHub' 항목 이름" "$_BW_DEFAULT_ITEM"
+    # PAT 를 쓰지 않는 주소(SSH 등)면 항목을 묻지 않음
+    [ -z "$(bw_repo_http_host "$_REPO_URL")" ] \
+        || prompt_text _BW_ITEM_NAME "🔑 Bitwarden 'GitHub' 항목 이름" "$_BW_DEFAULT_ITEM"
     _BW_ITEM_NAME="${_BW_ITEM_NAME:-$_BW_DEFAULT_ITEM}"
 
     bw_git_clone "$_REPO_URL" "$_TARGET_DIR" "$_BW_ITEM_NAME"
@@ -1557,8 +1592,8 @@ bw_git_clone_interactive() {
 # 전제: 폴백 시 bw_ensure_session 이 선행 호출되어 BW_SESSION 이 유효해야 함
 bw_git_clone_with_fallback() {
     local _REPO_URL="$1" _TARGET_DIR="$2" _host
-    _host=$(echo "$_REPO_URL" | sed -E 's|^https?://||' | cut -d'/' -f1)
-    if bw_git_credentials_exist "$_host"; then
+    _host=$(bw_repo_http_host "$_REPO_URL")
+    if [ -n "$_host" ] && bw_git_credentials_exist "$_host"; then
         echo "🚀 저장된 GitHub 로그인으로 저장소 클론 중: $_REPO_URL -> $_TARGET_DIR"
         mkdir -p "$(dirname "$_TARGET_DIR")"
         # GIT_TERMINAL_PROMPT=0: 저장된 PAT 가 만료됐으면 사용자명/비밀번호를 묻지 않고 바로 실패 → 폴백
@@ -1567,7 +1602,7 @@ bw_git_clone_with_fallback() {
             return 0
         fi
         echo "⚠️  저장된 GitHub 로그인으로 클론하지 못했습니다(PAT 만료·권한 부족 등). Bitwarden PAT 로 다시 시도합니다."
-    else
+    elif [ -n "$_host" ]; then
         echo "ℹ️  저장된 GitHub 로그인이 없어 Bitwarden PAT 로 클론합니다."
     fi
     bw_git_clone_interactive "$_REPO_URL" "$_TARGET_DIR"

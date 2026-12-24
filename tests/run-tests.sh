@@ -56,6 +56,27 @@ if (\$IsWindows -eq \$false) { 'Get-CimInstance', 'Get-WindowsOptionalFeature', 
 @(([string][char]0x3000 + ' a b  '), ([string][char]27 + '[23;8~abc'), ([string][char]0x200B + 'x' + [string][char]0xFEFF + 'y')) | ForEach-Object { '[' + (ConvertTo-Dt2CleanInput \$_) + ']' }
 " 2>&1 | tr -d '\r' | tr '\n' ' ')
     check "Windows 입력값 정리: 앞뒤·전각 공백, Esc 신호, 폭 없는 공백·BOM ($PS_BIN)" '[ "$out" = "[a b] [abc] [xy] " ]' "$out"
+    # 공용 함수를 가짜 wsl.exe 로 실행: 배포판 이름 목록(UTF-16 의 NUL·하나뿐일 때 첫 글자만 나오던 것), 승격 창에 넘길 값, 내려받기 실패 이유
+    out=$(timeout 60 "$PS_BIN" -NoProfile -Command "
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new(\$false)
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path '$PS_ROOT' 'lib/ui.ps1'), [Text.UTF8Encoding]::new(\$false))))
+\$nul = [string][char]0; \$script:rc = 0; \$script:lines = @()
+function wsl.exe { \$global:LASTEXITCODE = \$script:rc; \$script:lines }
+\$script:lines = @(('d' + \$nul + 'e' + \$nul + 'v'), \$nul, ''); \$n = @(Get-Dt2WslDistroNames); 'A=' + \$n.Count + '/' + \$n[0]
+\$script:lines = @('devtools2-old', 'x y'); 'B=' + (Test-WslDistroRunning 'devtools2') + '/' + (Test-WslDistroRunning 'x y')
+\$script:rc = 1; \$script:lines = @('There are no running distributions.'); 'C=' + @(Get-Dt2WslDistroNames -Running).Count
+\$env:DT2_KEEP_ACCOUNT = 'No'; \$env:BW_DEFAULT_PAT_ITEM = 'a''b c'; 'D=' + (Get-Dt2ElevationEnvPrefix)
+\$env:DT2_KEEP_ACCOUNT = ''; \$env:BW_DEFAULT_PAT_ITEM = 'a' + [char]34; 'E=[' + (Get-Dt2ElevationEnvPrefix) + ']'
+\$t = Join-Path ([IO.Path]::GetTempPath()) ('dt2dl' + \$PID); \$log = @(Download-WithProgress -Url 'http://127.0.0.1:9/f' -DestinationPath \$t -Description 'F' 6>&1 | ForEach-Object { [string]\$_ })
+'F=' + [bool](\$log -match 'F 다운로드 실패 \(127\.0\.0\.1\): \S') + '/' + \$log[-1] + '/' + (Test-Path \$t)
+" 2>&1 | tr -d '\r')
+    want="A=1/dev
+B=False/True
+C=0
+D=\$env:DT2_KEEP_ACCOUNT='n'; \$env:BW_DEFAULT_PAT_ITEM='a''b c'; 
+E=[]
+F=True/False/False"
+    check "Windows 공용 함수: 배포판 이름 목록·승격 창에 넘길 값·내려받기 실패 이유 ($PS_BIN)" '[ "$out" = "$want" ]' "$out"
     # Microsoft 목록을 못 받았을 때 쓰는 Ubuntu 공식 배포 서버 목록(가짜 응답): LTS 만, 그 버전의 가장 새 이미지와 SHA256
     out=$(timeout 60 "$PS_BIN" -NoProfile -Command "
 \$t = [IO.File]::ReadAllText((Join-Path '$PS_ROOT' 'install.ps1'), [Text.UTF8Encoding]::new(\$false))
@@ -96,12 +117,30 @@ bw() { echo "Vault is locked." >&2; return 1; }; _BW_SESSION_FILE=$(mktemp)
 for c in "bw_get_folder_ids F" "bw_get_items_by_folder_ids id1" "_bw_search_raw N"; do
     echo k >"$_BW_SESSION_FILE"; BW_SESSION=k; $c && echo "성공으로 봄"; [ -e "$_BW_SESSION_FILE" ] && echo "세션 파일이 남음"
 done
-bw() { echo "network error" >&2; return 1; }; echo k >"$_BW_SESSION_FILE"; _bw_search_raw N || echo "그 밖 $(cat "$_BW_SESSION_FILE")"; rm -f "$_BW_SESSION_FILE"')
-check "잠김·만료면 안내하고 저장된 세션을 지우며, 그 밖의 오류면 세션을 그대로 둠" '[ "$out" = "❌ Bitwarden 세션이 만료되었습니다.
+bw() { printf "(node:1) Warning: x\n\nnetwork error\n    at y\n" >&2; return 1; }; echo k >"$_BW_SESSION_FILE"; _bw_search_raw N || echo "그 밖 $(cat "$_BW_SESSION_FILE")"; rm -f "$_BW_SESSION_FILE"')
+check "잠김·만료면 안내하고 저장된 세션을 지우며, 그 밖의 오류면 이유를 보여 주고 세션을 그대로 둠" '[ "$out" = "❌ Bitwarden 세션이 만료되었습니다.
 ❌ Bitwarden 세션이 만료되었습니다.
 ❌ Bitwarden 세션이 만료되었습니다. 다시 실행해주세요.
+❌ Bitwarden 에서 읽지 못했습니다: network error
 그 밖 k" ]' "$out"
 mkdir -p "$T/home"
+
+# 물려받은 BW_SESSION 과 저장된 세션이 다르면 유효한 쪽을 쓰고(비밀번호를 다시 묻지 않음), 같거나 하나뿐이면 bw status 를 더 부르지 않음
+#   인수: <물려받은 세션> <저장된 세션> <bw 가 받아 주는 세션> — 출력: 결과 세션, 비밀번호를 물었는지(ASK), bw status 횟수
+sess_pick() {
+    run "_BW_SESSION_FILE=\$(mktemp); [ -z '$2' ] && rm -f \"\$_BW_SESSION_FILE\" || echo '$2' >\"\$_BW_SESSION_FILE\"
+[ -z '$1' ] && unset BW_SESSION || export BW_SESSION='$1'; n=\$(mktemp)
+bw() { [ \"\$1\" = status ] || return 0; echo x >>\"\$n\"; [ \"\${BW_SESSION:-}\" = '$3' ] && echo '{\"status\":\"unlocked\"}' || echo '{\"status\":\"locked\"}'; }
+bw_sync_if_stale() { :; }; _bw_do_unlock() { BW_SESSION=ASK; }
+bw_ensure_session; echo \"\$BW_SESSION \$(grep -c x \"\$n\")\"; rm -f \"\$_BW_SESSION_FILE\"* \"\$n\"" | tail -n 1
+}
+out="$(sess_pick old new new) / $(sess_pick new old new) / $(sess_pick "" new new) / $(sess_pick new new new) / $(sess_pick old old2 new) / $(sess_pick old "" new) / $(sess_pick new "" new)"
+check "세션 고르기: 물려받은 값이 옛것이면 저장된 세션, 저장된 값이 옛것이면 물려받은 세션, 둘 다 옛것일 때만 비밀번호" \
+    '[ "$out" = "new 2 / new 2 / new 1 / new 1 / ASK 2 / ASK 1 / new 1" ]' "$out"
+
+echo "▶ 경로 입력 (prompt_path — 맨 앞의 ~ 만 홈으로)"
+out=$(run 'for p in "~/a b" "~" "~other/x" "./~/x" "/abs" ""; do prompt_path v 경로 "$p" >/dev/null; printf "[%s]" "$v"; done')
+check "~ 와 ~/ 만 홈으로 바꾸고 나머지는 그대로" '[ "$(tail -n 1 <<<"$out")" = "[$T/home/a b][$T/home][~other/x][./~/x][/abs][]" ]' "$out"
 
 echo "▶ 2. 계정 사용 질문"
 check "DT2_KEEP_ACCOUNT=y → y" '[ "$(run "DT2_KEEP_ACCOUNT=y; _ask_keep_account; echo \$KEEP")" = y ]'
@@ -483,8 +522,11 @@ vm=$(sed -n '/\$otherWslVmCount = @(Get-Process -Name vmmemWSL/,/\$otherWslVmCou
 check "실행 중인 내 배포판이 없으면 남은 내 가상 머신을 끄고 다른 계정 WSL 을 다시 셈" 'grep -q "runningDistros.Count -eq 0" <<<"$vm" && grep -q "wsl.exe --shutdown" <<<"$vm"' "$vm"
 b32=$(grep -n "Is64BitProcess" "$ROOT/install.ps1" | head -n 1 | cut -d: -f1); adm=$(grep -n '^\$isAdmin = ' "$ROOT/install.ps1" | head -n 1 | cut -d: -f1)
 check "32비트 PowerShell 이면 관리자 승격 전에 안내하고 멈춤" '[ -n "$b32" ] && [ -n "$adm" ] && [ "$b32" -lt "$adm" ]' "32비트 ${b32:-?} · 승격 ${adm:-?}"
-run_fn=$(sed -n '/^function Test-WslDistroRunning/,/^}/p' "$ROOT/lib/ui.ps1")
-check "배포판 실행 여부는 상태 글자(Running)가 아니라 실행 중 이름 목록으로 판단(Windows 언어와 무관)" 'grep -q -- "--running --quiet" <<<"$run_fn" && ! grep -q "Running'"'"'" <<<"$run_fn"' "$run_fn"
+run_fn=$(sed -n '/^function Get-Dt2WslDistroNames/,/^}/p; /^function Test-WslDistroRunning/,/^}/p' "$ROOT/lib/ui.ps1")
+check "배포판 실행 여부는 상태 글자(Running)가 아니라 실행 중 이름 목록으로 판단(Windows 언어와 무관)" 'grep -q -- "wsl.exe --list --running --quiet" <<<"$run_fn" && grep -q "Get-Dt2WslDistroNames -Running" <<<"$run_fn" && ! grep -q "Running'"'"'" <<<"$run_fn"' "$run_fn"
+# 이번 실행이 정한 커밋·계정 답이 창에 남지 않는가 / 승격·안내로 끝나는 자리보다 뒤에서 빠른 편집을 끄는가
+qe=$(grep -n '^Disable-ConsoleQuickEdit' "$ROOT/install.ps1" | cut -d: -f1); cf=$(grep -n '^if (-not (Confirm-ElevatedUserMatchesDesktop))' "$ROOT/install.ps1" | cut -d: -f1)
+check "같은 창에서 다시 실행해도 지난번 커밋·계정 답을 쓰지 않고, 안내로 끝날 때 마우스 선택이 꺼진 채 남지 않음" '! grep -q "env:DT2_SETUP_REF = " "$ROOT/install.ps1" && grep -q "SetEnvironmentVariable(\$_name, \$_envBefore" "$ROOT/install.ps1" && [ "$cf" -lt "$qe" ]' "확인 ${cf:-?}행 · 끄기 ${qe:-?}행"
 
 echo ""
 echo "▶ Bitwarden PAT 로 clone·저장된 PAT 확인 (bw_git_clone·bw_setup_github_auth)"
@@ -506,6 +548,18 @@ bw_save_git_credentials() { :; }; bw_setup_gh_auth() { :; }; bw_setup_git_config
 bw_git_clone https://github.com/acme/r.git '$T/clone-out' >/dev/null; echo rc=\$?")
 check "bw_git_clone → 이 PC 의 자격 증명 도우미를 끄고 clone" 'grep -q "rc=0" <<<"$out" && grep -q -- "-c credential.helper= -c credential.helper=!f.* clone https://github.com/acme/r.git" "$T/fakegit/log"' "$out $(cat "$T/fakegit/log" 2>&1)"
 check "bw_git_clone → 도우미가 PAT 를 넘기고, 명령 인자에는 PAT 가 없음" 'grep -qx "username=me" "$T/fakegit/cred" && grep -qx "password=PAT1" "$T/fakegit/cred" && ! grep -q PAT1 "$T/fakegit/log"' "$(cat "$T/fakegit/cred" "$T/fakegit/log" 2>&1)"
+
+# SSH 주소: PAT 를 쓰지 않으므로 Bitwarden 항목을 묻지 않고 그대로 clone 하며, PAT 를 저장하지 않음
+#   (예전에는 ~/.git-credentials 에 https://me:<PAT>@git@github.com:acme 를 저장하고 "저장되었습니다" 라고 했음 — 실측)
+out=$(run 'for u in https://github.com/a/r.git https://u:p@h.example:8443/a/r http://h git@github.com:a/r.git ssh://git@github.com/a/r /srv/r.git ""; do printf "[%s]" "$(bw_repo_http_host "$u")"; done')
+check "저장소 주소의 호스트: http(s) 만(이름·PAT 는 떼고 포트는 둠), SSH·로컬 경로는 빈 값" '[ "$out" = "[github.com][h.example:8443][h][][][][]" ]' "$out"
+rm -f "$T/fakegit/log"; mkdir -p "$T/h-ssh"
+out=$(HOME="$T/h-ssh" PATH="$T/fakegit:$PATH" GIT_CONFIG_NOSYSTEM=1 DT2_NONINTERACTIVE=1 bash -c "
+source '$ROOT/lib/ui-lib'; source '$ROOT/lib/bw-lib'; unset BW_SESSION
+bw_find_item_live() { echo BW-OPENED >&2; return 1; }; bw_setup_gh_auth() { echo GH-LOGIN; }
+bw_git_clone_with_fallback git@github.com:acme/r.git '$T/clone-ssh'; echo rc=\$?
+bw_save_git_credentials git@github.com:acme/r.git PAT1 me" 2>&1)
+check "SSH 주소 clone → Bitwarden·gh·PAT 저장 없이 git clone 만" 'grep -q "rc=0" <<<"$out" && ! grep -qE "BW-OPENED|GH-LOGIN|항목 이름" <<<"$out" && grep -qx "clone git@github.com:acme/r.git $T/clone-ssh" "$T/fakegit/log" && [ ! -e "$T/h-ssh/.git-credentials" ]' "$out $(cat "$T/fakegit/log" 2>&1)"
 
 # 볼트 데이터를 다루는 파이썬이 현재 폴더·/tmp 의 json.py 를 대신 실행하지 않는가(python3 -I)
 mkdir -p "$T/evil"; echo 'open("'"$T"'/evil/ran", "w").write("x")' > "$T/evil/json.py"

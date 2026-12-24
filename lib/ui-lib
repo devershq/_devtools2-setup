@@ -274,6 +274,19 @@ prompt_text() {
     printf -v "$_pt_var" '%s' "${_pt_in:-$_pt_def}"
 }
 
+# 이 PC 의 경로 입력 — prompt_text 와 같고, 맨 앞의 ~ 를 홈 폴더로 바꿈
+#   (입력값의 ~ 는 셸이 풀지 않아 그대로 쓰면 현재 폴더에 '~' 라는 폴더가 생기거나 파일을 찾지 못함)
+# prompt_path <varname> <prompt_message> [default]
+prompt_path() {
+    local _pp_in=""
+    prompt_text _pp_in "$2" "${3:-}"
+    case "$_pp_in" in
+        \~) _pp_in="$HOME" ;;
+        \~/*) _pp_in="$HOME/${_pp_in#\~/}" ;;
+    esac
+    printf -v "$1" '%s' "$_pp_in"
+}
+
 # ── 글자 선택 프롬프트 헬퍼 ([P/e] 처럼 기본값을 초록색 대문자로 표시) ─────────────
 # prompt_key <varname> <prompt_message> <기본 키> <키> [<키>...]
 # 결과: 고른 키(소문자). Enter 는 기본값, 목록에 없는 입력이면 다시 묻습니다(무인 실행은 기본값).

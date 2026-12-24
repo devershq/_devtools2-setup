@@ -303,7 +303,7 @@ _prepare_bw() {
     print_info "Bitwarden CLI 최신 버전을 확인합니다..."
     # GITHUB_TOKEN 이 있으면(CI 등) API 호출 한도를 넉넉하게 씀
     #   토큰은 -H 인수가 아니라 curl 설정 입력(-K)으로 넘김 — 인수는 같은 PC 의 다른 사용자도 ps 로 봄(printf 는 셸 내장)
-    _info=$(curl -fsSL --max-time 30 -K <([ -z "${GITHUB_TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN") "https://api.github.com/repos/bitwarden/clients/releases?per_page=50" | python3 -c '
+    _info=$(curl -fsSL --max-time 30 -K <([ -z "${GITHUB_TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN") "https://api.github.com/repos/bitwarden/clients/releases?per_page=50" | python3 -I -c '
 import json, sys
 suffix = sys.argv[1]
 for r in json.load(sys.stdin):
@@ -328,7 +328,7 @@ for r in json.load(sys.stdin):
     _got=$(sha256sum "$WORK/bw.zip" | cut -d' ' -f1)
     [ "$_got" = "$_digest" ] || _die "Bitwarden CLI 파일의 SHA-256 이 맞지 않습니다 (받은 값 $_got, 기대 값 $_digest)."
     mkdir -p "$WORK/bin"
-    python3 - "$WORK/bw.zip" "$WORK/bin/bw" <<'PY' || _die "Bitwarden CLI 압축을 풀지 못했습니다."
+    python3 -I - "$WORK/bw.zip" "$WORK/bin/bw" <<'PY' || _die "Bitwarden CLI 압축을 풀지 못했습니다."
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z, z.open("bw") as src, open(sys.argv[2], "wb") as dst:
     dst.write(src.read())
