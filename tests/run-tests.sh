@@ -69,14 +69,25 @@ function wsl.exe { \$global:LASTEXITCODE = \$script:rc; \$script:lines }
 \$env:DT2_KEEP_ACCOUNT = ''; \$env:BW_DEFAULT_PAT_ITEM = 'a' + [char]34; 'E=[' + (Get-Dt2ElevationEnvPrefix) + ']'
 \$t = Join-Path ([IO.Path]::GetTempPath()) ('dt2dl' + \$PID); \$log = @(Download-WithProgress -Url 'http://127.0.0.1:9/f' -DestinationPath \$t -Description 'F' 6>&1 | ForEach-Object { [string]\$_ })
 'F=' + [bool](\$log -match 'F 다운로드 실패 \(127\.0\.0\.1\): \S') + '/' + \$log[-1] + '/' + (Test-Path \$t)
+# 받던 중에 끊는 서버: 처음 두 번은 일부만 보내고 끊고 세 번째에 끝까지 보냄 → 다시 받아 성공해야 함
+function Start-Sleep { }
+\$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); \$l.Start(); \$srv = [powershell]::Create().AddScript({ param(\$l)
+    foreach (\$size in 300000, 700000, 1000000) {
+        \$c = \$l.AcceptTcpClient(); \$s = \$c.GetStream(); \$b = New-Object byte[] 4096; [void]\$s.Read(\$b, 0, 4096); \$nl = [string][char]13 + [char]10
+        \$h = [Text.Encoding]::ASCII.GetBytes('HTTP/1.1 200 OK' + \$nl + 'Content-Length: 1000000' + \$nl + 'Connection: close' + \$nl + \$nl); \$s.Write(\$h, 0, \$h.Length)
+        \$s.Write((New-Object byte[] \$size), 0, \$size); \$s.Flush(); \$c.Close()
+    } }).AddArgument(\$l); \$null = \$srv.BeginInvoke()
+\$log = @(Download-WithProgress -Url ('http://127.0.0.1:' + \$l.LocalEndpoint.Port + '/f') -DestinationPath \$t -Description 'G' 6>&1 | ForEach-Object { [string]\$_ }); \$l.Stop()
+'G=' + \$log[-1] + '/' + @(\$log -match '다시 받습니다 \([23]/4\): \S').Count + '/' + (Get-Item \$t).Length; Remove-Item \$t
 " 2>&1 | tr -d '\r')
     want="A=1/dev
 B=False/True
 C=0
 D=\$env:DT2_KEEP_ACCOUNT='n'; \$env:BW_DEFAULT_PAT_ITEM='a''b c'; 
 E=[]
-F=True/False/False"
-    check "Windows 공용 함수: 배포판 이름 목록·승격 창에 넘길 값·내려받기 실패 이유 ($PS_BIN)" '[ "$out" = "$want" ]' "$out"
+F=True/False/False
+G=True/2/1000000"
+    check "Windows 공용 함수: 배포판 이름 목록·승격 창에 넘길 값·내려받기 실패 이유·끊기면 다시 받기 ($PS_BIN)" '[ "$out" = "$want" ]' "$out"
     # Microsoft 목록을 못 받았을 때 쓰는 Ubuntu 공식 배포 서버 목록(가짜 응답): LTS 만, 그 버전의 가장 새 이미지와 SHA256
     out=$(timeout 60 "$PS_BIN" -NoProfile -Command "
 \$t = [IO.File]::ReadAllText((Join-Path '$PS_ROOT' 'install.ps1'), [Text.UTF8Encoding]::new(\$false))
@@ -654,6 +665,10 @@ printf '#!/bin/sh\necho "curl: (6) Could not resolve host: example.invalid" >&2\
 chmod +x "$T/fakecurl/curl"
 out=$(PATH="$T/fakecurl:$PATH" bash -c "source '$ROOT/lib/ui-lib'; download_with_progress https://example.invalid/x '$T/dl.bin' 시험 2>&1 >/dev/null; echo rc=\$?")
 check "받기 실패 → 종료 코드 그대로, curl 의 실패 이유를 오류 출력에 표시" 'grep -q "Could not resolve host" <<<"$out" && grep -q "rc=6" <<<"$out"' "$out"
+# 받던 중에 끊기면(진행률과 이유가 한 줄로 붙어 나옴) 다시 받고, 이유를 보여 주는가. 끊긴 것이 아닌 실패(404 등)는 다시 받지 않음
+printf '#!/bin/sh\necho x >>"%s"\n[ "$(wc -l <"%s")" -gt 2 ] && exit 0\nprintf "##  69.5%%%%curl: (56) Recv failure\\n" >&2\nexit 56\n' "$T/dl.n" "$T/dl.n" > "$T/fakecurl/curl"
+out=$(PATH="$T/fakecurl:$PATH" bash -c "source '$ROOT/lib/ui-lib'; sleep() { :; }; download_with_progress https://example.invalid/x '$T/dl.bin' 시험 2>&1 >/dev/null; echo rc=\$?")
+check "받던 중 끊김 → 다시 받아 성공, 끊긴 이유를 표시" 'grep -q "curl: (56) Recv failure" <<<"$out" && grep -q "rc=0" <<<"$out" && [ "$(wc -l <"$T/dl.n")" = 3 ]' "$out"
 
 # bw-lib 의 임시 폴더(DT2_TMP): 단독 실행(명령 팔레트)에서만 정하고, 설치 흐름(ui-lib 을 먼저 불러옴)에서는 정하지 않음
 #   정하면 설치 단계가 끝나고 지우는 자기 임시 폴더 대신 ~/.devtools2/tmp 를 써서 받은 파일이 남음

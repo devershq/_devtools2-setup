@@ -876,6 +876,7 @@ function Download-WithProgress {
     }
 
     $finalSuccess = $false
+    $attempt = 1
 
     for ($i = 0; $i -lt $targetUrls.Count; $i++) {
         $currentUrl = $targetUrls[$i]
@@ -894,6 +895,8 @@ function Download-WithProgress {
 
         $downloadSuccess = $false
         $failReason = ""
+        $downloadedBytes = 0
+        $diskFull = $false
         $getResp = $null
         $inStream = $null
         $outStream = $null
@@ -912,7 +915,6 @@ function Download-WithProgress {
 
             $outStream = [System.IO.File]::Create($DestinationPath)
             $buffer = New-Object byte[] 65536
-            $downloadedBytes = 0
             $barLen = 50
             $lastUpdate = [DateTime]::MinValue
 
@@ -947,6 +949,7 @@ function Download-WithProgress {
             $downloadSuccess = $false
             # .NET 호출 예외는 바깥 문구("…호출하는 동안 예외가 발생했습니다")보다 안쪽 예외에 실제 이유(이름 풀이 실패·404·프록시 등)가 있음
             $failReason = $_.Exception.GetBaseException().Message
+            $diskFull = $_.Exception.GetBaseException().HResult -eq -2147024784   # 0x80070070 — 다시 받아도 같음
         } finally {
             if ($outStream) { try { $outStream.Close() } catch {} }
             if ($inStream) { try { $inStream.Close() } catch {} }
@@ -956,7 +959,13 @@ function Download-WithProgress {
         if ($downloadSuccess -and (Test-Path $DestinationPath) -and (Get-Item $DestinationPath).Length -gt 0) {
             $finalSuccess = $true
             break
+        } elseif ($downloadedBytes -gt 0 -and -not $diskFull -and $attempt -lt 4) {
+            # 받던 중에 끊기면 같은 주소에서 다시 받습니다(bash 의 download_with_progress 와 같음) — 한 번 끊겼다고 그 도구가 빠지지 않게
+            $attempt++; $i--
+            Write-Warn "   → 받던 중에 끊겨 다시 받습니다 ($attempt/4): $failReason"
+            Start-Sleep -Seconds 2
         } else {
+            $attempt = 1
             # 이유를 함께 알립니다 — 예전에는 버려서, 막힌 것이 프록시인지 이름 풀이인지 주소(404)인지 알 수 없었습니다.
             if ([string]::IsNullOrWhiteSpace($failReason)) { $failReason = "받은 파일이 비어 있음" }
             if ($targetUrls.Count -gt 1) {
