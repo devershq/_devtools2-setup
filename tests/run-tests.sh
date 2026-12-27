@@ -107,6 +107,15 @@ Show (Get-Dt2UbuntuReleaseImages -Arm64 \$false -Keep 1); Show (Get-Dt2UbuntuRel
 26.04=cdimage.ubuntu.com/releases/26.04/release/ubuntu-26.04.10-wsl-arm64.wsl=bb 24.04=cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.10-wsl-arm64.wsl=bb
 26.04 24.04"
     check "Ubuntu 버전 목록(Microsoft 목록 실패 때): 26.04 포함 LTS 의 가장 새 이미지·SHA256 ($PS_BIN)" '[ "$out" = "$want" ]' "$out"
+    # ARM64 Windows 판별: x64 로 흉내 내어 도는 PowerShell 에서도 PC 의 CPU 를 봐야 함(틀리면 x86-64 용 Ubuntu 를 받아 배포판이 켜지지 않음)
+    out=$(timeout 60 "$PS_BIN" -NoProfile -Command "
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path '$PS_ROOT' 'lib/ui.ps1'), [Text.UTF8Encoding]::new(\$false))))
+function Get-CimInstance { if (\$script:cpu -lt 0) { throw 'x' }; [pscustomobject]@{ Architecture = [uint16]\$script:cpu } }
+\$env:PROCESSOR_ARCHITEW6432 = \$null
+(@(@('ARM64', 'ARMv8 (64-bit) Family 8', 12), @('AMD64', 'ARMv8 (64-bit) Family 8', -1), @('AMD64', 'Intel64 Family 6', 12), @('AMD64', 'Intel64 Family 6', 9), @('AMD64', 'Intel64 Family 6', -1)) | ForEach-Object {
+    \$env:PROCESSOR_ARCHITECTURE = \$_[0]; \$env:PROCESSOR_IDENTIFIER = \$_[1]; \$script:cpu = \$_[2]; Test-Dt2Arm64Windows }) -join ' '
+" 2>&1 | tr -d '\r')
+    check "ARM64 Windows 판별: 흉내 내어 도는 PowerShell 에서도 PC 의 CPU 를 봄 ($PS_BIN)" '[ "$out" = "True True True False False" ]' "$out"
 else
     echo "  SKIP  pwsh 없음 (PowerShell 검사)"
 fi
@@ -121,6 +130,12 @@ source '$ROOT/lib/bw-lib'
 _sudo() { \"\$@\"; }; dt2_sudo_auth() { :; }
 $1" 2>&1
 }
+
+echo "▶ 지원하는 CPU"
+# 커널만 64비트인 32비트 배포판(uname 은 aarch64, dpkg 는 armhf)도 막아야 함 — 답하지 않는 dpkg(-)는 dpkg 가 없는 배포판
+out=$(run 'uname() { echo "$U"; }; dpkg() { [ "$D" != - ] && echo "$D"; }
+for c in "amd64 x86_64" "arm64 aarch64" "- x86_64" "- aarch64" "armhf aarch64" "i386 x86_64" "- riscv64"; do read -r D U <<<"$c"; (_check_cpu) >/dev/null 2>&1 && echo o || echo x; done' | paste -sd' ')
+check "x86-64·ARM64 의 64비트 배포판만 받는가" '[ "$out" = "o o o o x x x" ]' "$out"
 
 echo "▶ Bitwarden 세션 오류 안내 (가짜 bw)"
 out=$(run '

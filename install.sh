@@ -121,6 +121,17 @@ _load_libs() {
         || _die "공용 라이브러리를 불러오지 못했습니다."
 }
 
+# ── CPU 확인: 받는 도구가 모두 x86-64·ARM64 용이라, 다른 CPU 면 아무것도 바꾸기 전에 멈춤 ──
+# uname -m 은 커널만 보여 주므로, 커널만 64비트인 32비트 배포판(라즈베리파이 등)은 dpkg 로 가려냅니다.
+_check_cpu() {
+    local _cpu
+    _cpu=$(dpkg --print-architecture 2>/dev/null) || _cpu=$(uname -m)
+    case "$_cpu" in
+        amd64 | x86_64 | arm64 | aarch64) return 0 ;;
+    esac
+    _die "지원하지 않는 CPU 입니다: $_cpu — DevTools2 는 x86-64·ARM64 의 64비트 배포판에서 동작합니다."
+}
+
 # ── 필요한 명령 확인 (git·python3 이 없으면 apt 로 설치) ─────────────────────
 _need_commands() {
     local _missing=() _c
@@ -470,6 +481,7 @@ main() {
     if [ ! -t 0 ] && { : </dev/tty; } 2>/dev/null; then
         exec </dev/tty
     fi
+    _check_cpu
     command -v curl >/dev/null 2>&1 || _die "curl 이 필요합니다."
     _make_work_dir
     trap _cleanup EXIT

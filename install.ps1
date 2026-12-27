@@ -179,6 +179,12 @@ Write-Host "====================================================================
 Write-Host "🌟 DevTools2 설치 시작 (Windows + WSL)" -ForegroundColor DarkCyan
 Write-Host "===========================================================================" -ForegroundColor DarkCyan
 
+# ARM64 PC 의 Windows 10 은 x64 프로그램을 실행하지 못합니다(x64 흉내는 Windows 11 부터). ARM64 판이 없는 두 도구만 동작하지 않으므로 알리고 계속합니다.
+if ([Environment]::OSVersion.Version.Build -lt 22000 -and (Test-Dt2Arm64Windows)) {
+    Write-Warn "ARM PC 의 Windows 10 은 x64 프로그램을 실행하지 못해, 단축키(AutoHotkey)와 Neovim 의 Windows 클립보드 연동(win32yank)이 동작하지 않습니다."
+    Write-Info "  나머지는 그대로 설치됩니다. 두 기능까지 쓰려면 Windows 11 로 올린 뒤 이 명령을 다시 실행하세요."
+}
+
 # ==============================================================================
 # [Step 0-1] 순정 Windows 감지: WSL 필수 선택적 기능 활성화 및 점검
 # ==============================================================================
@@ -1114,7 +1120,7 @@ function Install-NewDevtools2Distro {
 
         $ltsKeep = 3
         # 아키텍처는 버전 목록(이미지 URL)부터 필요하므로 여기서 먼저 정합니다 (Step 3-3 에서 그대로 사용)
-        $isArm64 = ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64)
+        $isArm64 = Test-Dt2Arm64Windows
         $arch = if ($isArm64) { "arm64" } else { "amd64" }
 
         # 버전("26.04") → @{ Ver; Url; Sha256 } (Microsoft 공식 목록 또는 Ubuntu 공식 배포 서버에서 찾은 이미지)

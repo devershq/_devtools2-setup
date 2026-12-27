@@ -2,6 +2,7 @@
 
 개인 개발 환경 [DevTools2](https://github.com/devershq/_devtools2)(비공개)를 설치하는 **공개 시작 저장소**입니다.
 Bitwarden 에 저장한 GitHub 계정으로 비공개 저장소를 받은 뒤, 그 안의 설치 스크립트를 실행합니다.
+CPU 는 x86-64(인텔·AMD)와 ARM64 를 지원합니다.
 
 ## 설치
 

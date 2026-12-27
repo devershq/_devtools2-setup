@@ -752,6 +752,17 @@ function Invoke-WithSpinner {
     return $result
 }
 
+# 이 PC 가 ARM64 Windows 인지 — 지금 PowerShell 의 종류가 아니라 PC 의 CPU 를 봅니다.
+#   [RuntimeInformation]::OSArchitecture 는 쓰지 않습니다: PowerShell 7.2 이하와 Windows 11 22H2 전의 Windows PowerShell 은 ARM PC 에서도
+#   X64 라고 답할 수 있어(.NET 7 에서 고쳐짐), install.ps1 이 x86-64 용 Ubuntu 를 받아 배포판이 켜지지 않게 됩니다.
+# 사용법: if (Test-Dt2Arm64Windows) { … }   (오프라인 가져오기는 공용 파일을 불러오지 않아 같은 방법의 Get-PcArch 를 따로 둠)
+function Test-Dt2Arm64Windows {
+    # PROCESSOR_IDENTIFIER 는 x64 프로그램을 흉내 내어 도는 중에도 실제 CPU("ARMv8 (64-bit) Family …") — vcpkg 와 같은 방법
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or "$env:PROCESSOR_IDENTIFIER" -match '^ARMv\d+ \(64-bit\)') { return $true }
+    # 12 = ARM64 (숫자라 Windows 표시 언어와 무관하고, WMI 서비스가 답하므로 이 PowerShell 의 종류와도 무관)
+    try { return ([int]@(Get-CimInstance -ClassName Win32_Processor -Property Architecture -ErrorAction Stop)[0].Architecture -eq 12) } catch { return $false }
+}
+
 # ==============================================================================
 # WSL 디스트로 상태 확인 / 안전 종료 대기 공용 헬퍼
 # ==============================================================================
