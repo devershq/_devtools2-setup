@@ -1616,6 +1616,9 @@ bw_git_clone_with_fallback() {
 #   Bitwarden 웹 화면의 숨김 필드는 한 줄 입력칸이라 직접 붙여넣으면 줄바꿈이 공백으로 바뀔 수 있어,
 #   BEGIN~END 블록만 골라 원래 줄 형식(OpenSSH 70자, PEM 64자)으로 다시 맞춘다. 이미 여러 줄이면 블록을 그대로 꺼낸다
 #   (값을 바꾸지 않음 — 읽을 때만 정리하고 Bitwarden 값은 고치지 않음).
+#   암호 걸린 예전 PEM 키(RSA·EC·DSA)는 본문 앞에 Proc-Type·DEK-Info 두 줄과 빈 줄이 있어야 하므로 따로 떼어 되돌린다
+#   (본문에 붙으면 ssh·JSch 가 "invalid privatekey" 로 못 읽음). 줄바꿈이 공백 없이 사라져 IV 와 본문이 붙은 값도
+#   나눌 수 있게 IV 길이는 암호 방식의 블록 크기로 정한다(DES·BF·CAST5·IDEA·RC2 는 16자, AES 등은 32자).
 bw_ssh_key_normalize() {
     python3 -I -c '
 import re, sys, textwrap
@@ -1629,7 +1632,12 @@ if "\n" in body.strip():
 else:
     b = re.sub(r"\s+", "", body)
     w = 70 if kind == "OPENSSH PRIVATE KEY" else 64
-    sys.stdout.write("-----BEGIN %s-----\n%s\n-----END %s-----" % (kind, "\n".join(textwrap.wrap(b, w)), kind))
+    head = ""
+    h = re.match(r"Proc-Type:4,ENCRYPTEDDEK-Info:((?:DES|BF|CAST5?|IDEA|RC2)-[A-Z0-9-]+,[0-9A-Fa-f]{16}|[A-Z0-9-]+,[0-9A-Fa-f]{32})", b)
+    if h:
+        head = "Proc-Type: 4,ENCRYPTED\nDEK-Info: %s\n\n" % h.group(1)
+        b = b[h.end():]
+    sys.stdout.write("-----BEGIN %s-----\n%s%s\n-----END %s-----" % (kind, head, "\n".join(textwrap.wrap(b, w)), kind))
 ' 2>/dev/null
 }
 

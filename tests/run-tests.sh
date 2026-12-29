@@ -692,5 +692,28 @@ out=$(env -u DT2_TMP HOME="$T/tmphome" bash -c "source '$ROOT/lib/ui-lib'; sourc
 check "bw-lib 은 설치 중에 DT2_TMP 를 정하지 않고, 단독 실행이면 ~/.devtools2/tmp 로 정함" 'grep -qxF "설치=[]" <<<"$out" && grep -qxF "단독=[$T/tmphome/.devtools2/tmp]" <<<"$out"' "$out"
 
 echo ""
+echo "▶ 줄바꿈이 사라진 SSH 개인 키 되돌리기 (bw_ssh_key_normalize)"
+# 키는 그때그때 만든다. 줄바꿈이 공백으로 바뀐 값·아예 사라진 값·그대로인 값·CRLF 값이 모두 원래 글과 같아야 함
+#   (암호 걸린 예전 PEM 키는 Proc-Type·DEK-Info 머리말과 빈 줄까지)
+mkdir -p "$T/keys"
+openssl ecparam -name secp521r1 -genkey -noout -out "$T/keys/ec" 2>/dev/null
+openssl genrsa -traditional -out "$T/keys/rsa" 2048 2>/dev/null || openssl genrsa -out "$T/keys/rsa" 2048 2>/dev/null
+openssl ec -in "$T/keys/ec" -aes128 -passout pass:t1 -out "$T/keys/ec-aes128" 2>/dev/null
+openssl ec -in "$T/keys/ec" -des3 -passout pass:t1 -out "$T/keys/ec-des3" 2>/dev/null
+openssl rsa -in "$T/keys/rsa" -aes256 -traditional -passout pass:t1 -out "$T/keys/rsa-aes256" 2>/dev/null \
+    || openssl rsa -in "$T/keys/rsa" -aes256 -passout pass:t1 -out "$T/keys/rsa-aes256" 2>/dev/null
+openssl pkcs8 -topk8 -in "$T/keys/ec" -passout pass:t1 -out "$T/keys/pkcs8-enc" 2>/dev/null
+ssh-keygen -q -t ed25519 -N t1 -f "$T/keys/openssh-enc" </dev/null
+rm -f "$T/keys/openssh-enc.pub"
+out=$(run 'for k in "$HOME"/../keys/*; do
+    w=$(cat "$k"); n=${k##*/}
+    [ "$(tr "\n" " " <"$k" | bw_ssh_key_normalize)" = "$w" ] || echo "$n 공백"
+    [ "$(tr -d "\n" <"$k" | bw_ssh_key_normalize)" = "$w" ] || echo "$n 붙음"
+    [ "$(bw_ssh_key_normalize <"$k")" = "$w" ] || echo "$n 그대로"
+    [ "$(sed "s/$/\r/" "$k" | bw_ssh_key_normalize)" = "$w" ] || echo "$n CRLF"
+done; echo "키 $(ls "$HOME/../keys" | wc -l) 머리말 $(grep -l "^DEK-Info" "$HOME"/../keys/* | wc -l)"')
+check "암호 걸린 PEM(AES·3DES)·암호 없는 PEM·PKCS8·OpenSSH 키가 모두 원래 줄 형식으로 돌아오는가" '[ "$out" = "키 7 머리말 3" ]' "$out"
+
+echo ""
 echo "결과: 통과 $PASS, 실패 $FAIL"
 [ "$FAIL" -eq 0 ]
